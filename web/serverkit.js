@@ -56,14 +56,20 @@ export const serviceName = titled;
 
 const LOGOS = {
   calendar: "apps/xrncal.svg",
-  xrnloops: "apps/xrnloops.svg",
+  xrnloop: "apps/xrnloop.svg",
   xrnrule: "apps/xrnrule.svg",
   xrntube: "apps/xrntube.svg",
   xrnhome: "apps/xrnhome.svg",
   xrnwal: "apps/xrnwal.svg",
-  xrninsta: "apps/xrninsta.svg",
+  xrnins: "apps/xrnins.svg",
   xrnimg: "apps/xrnimg.svg",
   xrnnote: "apps/xrnnote.svg",
+  xrnmail: "apps/xrnmail.svg",
+  xrnmark: "apps/xrnmark.svg",
+  xrnmoni: "apps/xrnmoni.svg",
+  xrndrop: "apps/xrndrop.svg",
+  xrndocs: "apps/xrndocs.svg",
+  xrncards: "apps/xrncards.svg",
   xrnfit: "apps/xrnfit.svg",
   xrnhub: "icon.svg",
   tailscale: "apps/tailscale.svg",
@@ -84,10 +90,12 @@ const WORDS = {
   battery: () => "Battery low",
   hot: () => "Phone running hot",
   disk: () => "Disk nearly full",
-  backup: () => "Backup is old",
+  // One database's copy since round 5; "laptop" before, for problems still on the timeline.
+  backup: (i) => (i.target === "laptop" ? "Backup is old" : i.detail === "none" ? `${titled(i.target)} not backed up` : `${titled(i.target)} backup is old`),
   tailscale: () => "Tailscale not running",
   supervisor: (i) => (i.detail ? "More than one runsvdir" : "No runsvdir: stopped services stay stopped"),
   unsupervised: (i) => `${titled(i.target)} is running unsupervised`,
+  funnel: (i) => `${titled(i.target)} off the internet`,
 };
 const PAST = {
   ...WORDS,
@@ -98,6 +106,7 @@ const PAST = {
   gap: () => "Monitor wasn't running",
   supervisor: (i) => (i.detail ? "More than one runsvdir" : "runsvdir missing"),
   unsupervised: (i) => `${titled(i.target)} unsupervised`,
+  funnel: (i) => `${titled(i.target)} was off the internet`,
 };
 export const problemWords = (i) => (WORDS[i.kind] ?? (() => i.kind))(i);
 export const incidentWords = (i) => (PAST[i.kind] ?? (() => i.kind))(i);
@@ -108,10 +117,14 @@ export const incidentWords = (i) => (PAST[i.kind] ?? (() => i.kind))(i);
 export const FIT = "xrnfit";
 export const FIT_KEPT_BY = "xrnhub";
 
-/** Where a service's figure says how long it's been up, xrnfit's says when it last sent. */
-export const fitAgo = (card) => (card.lastIn == null ? "–" : `${sinceNow(card.lastIn)} ago`);
+/** Where a service's figure says how long it's been up, xrnfit's says when the watch last sent (or
+ * xrnfit at all, without a watch): what its dot's colour goes by. */
+export const fitAgo = (card) => {
+  const heard = card.watchIn ?? card.lastIn;
+  return heard == null ? "–" : `${sinceNow(heard)} ago`;
+};
 
-/** Green while it sends, amber once six hours pass with nothing, grey before it ever has. */
+/** Green while the watch sends, amber once six hours pass with nothing, grey before xrnfit ever has. */
 export const fitTone = (card) => (card.lastIn == null ? "" : card.late ? "late" : "up");
 
 export const readingsWords = (n) => `${count(n)} ${n === 1 ? "reading" : "readings"}`;

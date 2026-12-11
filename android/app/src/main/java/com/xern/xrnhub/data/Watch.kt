@@ -1,5 +1,6 @@
 package com.xern.xrnhub.data
 
+import android.Manifest
 import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobParameters
@@ -8,12 +9,15 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkInfo
+import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.xern.xrnhub.R
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -40,6 +44,7 @@ private const val RECOVERED_SHOWN_MS = 6 * 3_600_000L
 private const val BOOK = "alerts"
 private const val BOOK_KEY = "book"
 private const val TAG = "xrnhub"
+private const val WORDS_EVERY_MS = 6 * 3_600_000L // the keyboard's words, between visits to the app
 
 /**
  * Keeps an eye on the server while the app is closed. Signing in starts it, signing out ends it.
@@ -63,6 +68,7 @@ object Watch {
             jobs(context).schedule(job.build())
         }
         NotificationManagerCompat.from(context).cancel(KEY_SIGNED_OUT, 1)
+        NotificationManagerCompat.from(context).cancel(KEY_REFUSED, 1)
     }
 
     /** One extra check, right away. */
@@ -79,6 +85,10 @@ object Watch {
     }
 
     internal fun book(context: Context) = context.getSharedPreferences(BOOK, Context.MODE_PRIVATE)
+
+    /** When a background check last heard from the server, 0 for never: for the Settings page. */
+    fun lastHeard(context: Context): Long = book(context).getString(BOOK_KEY, null)
+        ?.let { runCatching { docJson.decodeFromString(AlertBook.serializer(), it).heardAt }.getOrNull() } ?: 0L
 }
 
 class ServerCheck : JobService() {
@@ -118,9 +128,7 @@ class ServerCheck : JobService() {
         getSystemService(ConnectivityManager::class.java).activeNetworkInfo?.detailedState ==
             NetworkInfo.DetailedState.BLOCKED
 
-    private fun read(hub: Hub, now: Long): NowDoc =
-        // `since` is now because no points are wanted, only the readings and the problems.
-        docJson.decodeFromString(NowDoc.serializer(), hub.get("api/server/now?since=$now"))
+    private fun read(hub: Hub, now: Long): NowDoc = docJson.decodeFromString(NowDoc.serializer(), hub.get(checkPath(now)))
 
     private suspend fun ask(hub: Hub, now: Long): NowDoc {
         try {
@@ -138,7 +146,7 @@ class ServerCheck : JobService() {
         if (!notes.areNotificationsEnabled()) return false
         val store = SessionStore(this)
         val session = store.load() ?: return false
-        val hub = Hub(session.address, session.cookie)
+        val hub = session.hub()
         val book = readBook()
         val now = System.currentTimeMillis()
         val turn = try {
@@ -148,11 +156,12 @@ class ServerCheck : JobService() {
         } catch (e: CancellationException) {
             throw e
         } catch (_: SignedOut) {
-            endedSession(store)
-            return false
-        } catch (_: NotOwner) {
-            // Only the owner can watch the server, so there's nothing to do here.
+            // The app may have renewed the session while this asked with the old one: then it carries on.
+            return endedSession(store, session)
+        } catch (e: NotOwner) {
+            // Only the owner can watch the server, so there's nothing to do here; it says so once.
             Watch.stopChecking(this)
+            post(refusedAlert(e.message))
             return false
         } catch (_: TooSoon) {
             return false
@@ -165,6 +174,10 @@ class ServerCheck : JobService() {
         writeBook(turn.book)
         turn.alerts.forEach(::post)
         if (turn.book.misses == 0 && turn.book.heardAt == now && session.isOld(now)) renew(store, session, hub, now)
+        if (turn.book.misses == 0 && turn.book.heardAt == now) {
+            // Nobody is watching: whatever goes wrong shows on the Apps page next time it's opened.
+            val _ = runCatching { KeyboardWords(this).syncIfDue(hub, WORDS_EVERY_MS, now) }
+        }
         return turn.book.misses == 1
     }
 
@@ -176,10 +189,12 @@ class ServerCheck : JobService() {
         store.renew(session, cookie, now)
     }
 
-    private fun endedSession(store: SessionStore) {
-        store.forgetCookie()
+    /** The hub refused [session]; returns whether to try again soon, with the newer one kept since. */
+    private fun endedSession(store: SessionStore, session: Session): Boolean {
+        if (store.forgetRefused(session) != null) return true
         Watch.stopChecking(this)
         post(Alert(KEY_SIGNED_OUT, "Sign in to xrnhub again", "Alerts are off until you do", loud = true))
+        return false
     }
 
     private fun readBook(): AlertBook =
@@ -210,8 +225,13 @@ class ServerCheck : JobService() {
             .setShowWhen(true)
         if (alert.text.isNotEmpty()) note.setContentText(alert.text)
         if (!alert.loud) note.setTimeoutAfter(RECOVERED_SHOWN_MS)
-        // Permission was checked at the top of the check, and a refusal here would only lose this note.
-        runCatching { notes.notify(alert.key, 1, note.build()) }
+        // Android 13 on asks the person. Withdrawn since the top of the check, the note is just lost.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val _ = runCatching { notes.notify(alert.key, 1, note.build()) }
     }
 
     private fun openApp(): PendingIntent {

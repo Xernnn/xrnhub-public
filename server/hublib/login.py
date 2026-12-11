@@ -6,7 +6,7 @@ header, which another site's page can't send.
 
 Signing out ends that one cookie for good, on every server that takes it: a SHA-256 of it goes on
 signed-out.json beside the users file and session.key until it would have run out, and the hub,
-xrnloops-sync, xrnrule-sync and xrninsta all refuse what that list holds; any of them signing out
+xrnloop-sync, xrnrule-sync and xrnins all refuse what that list holds; any of them signing out
 adds to it. The cookie's format and session.key stay as they were. A new password ends every
 session everywhere.
 """
@@ -65,7 +65,7 @@ def read_names(users_path):
 
 class SignedOut:
     """The cookies signed out on any server that shares the users file: signed-out.json, beside it,
-    {sha256 of the cookie: when it would have run out}. xrnloops-sync, xrnrule-sync and xrninsta
+    {sha256 of the cookie: when it would have run out}. xrnloop-sync, xrnrule-sync and xrnins
     read and write the same file with their own copy of this."""
 
     def __init__(self, path):

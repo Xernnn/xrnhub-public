@@ -30,6 +30,7 @@ REBOOT_DRIFT_S = 120
 RESTART_DRIFT_S = 2
 HEALTH_PATHS = {s.name: s.health for s in SERVICES if s.health}
 DOWN_AFTER_S = 90  # a restart takes a few seconds, and that isn't an outage
+QUIET_S = 300  # no minute's pass for this long: the monitor itself has stopped, for every client
 RESTART_GAP_S = 60
 MAX_NAMES_A_DAY = 2000  # paths and addresses: scanners make up as many as they like
 OTHER_PATH = "(other)"
@@ -42,15 +43,34 @@ LOCAL_ADDRESSES = ("127.0.0.1", "::1", "-")
 # them back from the personal API. Those requests are its traffic and its log lines, so they go under
 # its name, and the Server page lists it among the services, kept by the hub.
 FIT = "xrnfit"
-HEALTH_ROUTES = ("/api/health", "/api/v1/health")
+HEALTH_ROUTES = ("/api/health", "/api/v1/health", "/api/xrnfit/update")  # xrnfit's, though the hub serves them
+UNLOGGED = ("tailscale",)  # its log is chatter about the network
+# How the Server page stacks the services: for red-green colour blindness the tiles of a lightness
+# run together (xrnwal's yellow-green with xrntube's red, xrnnote's yellow and xrnrule's orange;
+# xrnfit's heart red with xrnloop's and xrnhome's dark greens), so xrnwal and xrnfit sit far apart.
+# A service not named here comes after these, so a new one is charted without a change here.
+CHART_ORDER = ("xrnloop", "xrnrule", "xrnhome", "xrntube", "xrnwal", "xrnins", "xrnnote", "xrnimg",
+               "xrnmail", "xrnmark", "xrnhub", "calendar", FIT)
 LEVELS = {"info": 0, "warn": 1, "error": 2}
 # The same limits the laptop's daily check uses.
 BATTERY_LOW = 30
+# With a smart plug charging the phone on a schedule (home-server README, the 45-80 % plan), the
+# owner puts a file `smart-plug` in the hub's data folder, as homeserver-check's
+# ~/.config/homeserver-check/smart-plug on the laptop: lines floor=<percent>, max_off_hours=<hours>.
+# Off its charger is then fine above the floor for up to that long; below it, or longer, the plug
+# didn't come back on. Without the file, unplugged is said at any level, as it should be with no plug.
+PLUG_FLOOR = 40
+PLUG_MAX_OFF_H = 6
 HOT_C = 42
 DISK_FULL = 0.9
 BACKUP_STALE_S = 3 * 86400
 RUNWAY_MIN_DAYS = 3
 TRAFFIC_BLANK = ("reqs", "polls", "writes", "refused", "errors")
+FUNNEL_AT = {"calendar": "/"}  # where Funnel publishes a service; any other with a port, at /<name>
+
+
+def funnel_path(service):
+    return FUNNEL_AT.get(service.name, f"/{service.name}")
 
 
 def rate(new, old, seconds):
@@ -92,8 +112,6 @@ def supervision_problems(seen):
         if not service.runit:
             continue
         parents = seen["runsv"].get(service.runit)
-        if not parents and service.formerly:  # not moved to its new name yet
-            parents = seen["runsv"].get(service.formerly.runit)
         if not parents:
             wrong[("unsupervised", service.name)] = "no runsv"
         elif len(roots) == 1 and roots[0] not in parents:
@@ -102,17 +120,37 @@ def supervision_problems(seen):
         if parent != 1:
             continue
         for service in SERVICES:
-            programs = (service.program, service.formerly.program if service.formerly else None)
-            if any(p and p in names for p in programs):
+            if service.program and service.program in names:
                 wrong[("unsupervised", service.name)] = f"pid {pid}"
     return wrong
 
 
-def traffic_name(service, path):
-    """Whose traffic a request is: the service's, except health on the hub, which is xrnfit's."""
+def service_names(services=SERVICES):
+    """What the Server page lists, on the web and on the phone, from the services the monitor
+    watches: `charts`, every one with a port (and xrnfit, whose requests the hub takes) in the order
+    the charts stack them, and `logs`, every one whose log the monitor reads, as the Services page
+    lists them, xrnfit after the hub that keeps it. The page had lists of its own, which lacked
+    xrnimg, xrnnote, xrnmail and xrnmark."""
+    served = [s.name for s in services if s.port]
+    charts = [n for n in CHART_ORDER if n in served or n == FIT] + [n for n in served if n not in CHART_ORDER]
+    logs = []
+    for s in services:
+        if s.name not in UNLOGGED:
+            logs.append(s.name)
+            if s.name == "xrnhub":
+                logs.append(FIT)
+    return {"charts": charts, "logs": logs}
+
+
+def traffic_name(service, path, ip=None):
+    """Whose traffic a request is: the service's, except health and xrnfit's releases on the hub, which are xrnfit's. A
+    read of the health API from the phone itself is xrnloop-sync's auto-ticks asking for the day's
+    weighing (127.0.0.1, every 2 minutes), not xrnfit, which always comes through Funnel."""
     if service == "xrnhub":
         bare = path.removeprefix("/xrnhub")
         if any(bare == r or bare.startswith(r + "/") for r in HEALTH_ROUTES):
+            if ip in LOCAL_ADDRESSES and bare.startswith("/api/v1/"):
+                return service
             return FIT
     return service
 
@@ -123,14 +161,15 @@ def line_owner(service, text):
     if service != "xrnhub":
         return service
     request = logscan.parse_request(text)
-    return traffic_name(service, request["path"]) if request else service
+    return traffic_name(service, request["path"], request["ip"]) if request else service
 
 class Watcher:
-    def __init__(self, machine, store, inventory, clock=time.time):
+    def __init__(self, machine, store, inventory, clock=time.time, plug_path=None):
         self.machine = machine
         self.store = store
         self.inventory = inventory
         self.clock = clock
+        self.plug_path = plug_path  # the smart plug's settings (PLUG_FLOOR), if there is one
         self.wake = threading.Event()
         self.ring = deque(maxlen=RING_SIZE)
         self.feed = deque(maxlen=FEED_SIZE)
@@ -159,7 +198,7 @@ class Watcher:
         self.hour_traffic = {}
         self.followers = {
             s.name: logscan.Follower(machine.log_dir(s), *store.log_position(s.name))
-            for s in SERVICES if s.name != "tailscale"  # its log is chatter about the network
+            for s in SERVICES if s.name not in UNLOGGED
         }
         self.lines = {name: logscan.Lines() for name in self.followers}
         self.new_traffic = {}
@@ -211,9 +250,6 @@ class Watcher:
 
     def read_logs(self, now):
         for name, follower in self.followers.items():
-            # A renamed service's log moves to a folder of its own name when its deploy lands; the
-            # new folder's lines are read from its first.
-            follower.folder = self.machine.log_dir(BY_NAME[name])
             lines = self.lines[name]
             for raw in follower.read():
                 parsed = logscan.parse_line(raw)
@@ -228,7 +264,7 @@ class Watcher:
             # The monitor's own check, once a minute: not traffic, so it isn't counted as any.
             if request["path"] == HEALTH_PATHS.get(name) and request["ip"] in LOCAL_ADDRESSES:
                 return
-            self.count_request(traffic_name(name, request["path"]), at_ms, request, now)
+            self.count_request(traffic_name(name, request["path"], request["ip"]), at_ms, request, now)
             return
         login = logscan.parse_login(text, name)
         if login:
@@ -494,8 +530,10 @@ class Watcher:
                 wrong[("down", name)] = ""
         battery = self.battery
         if battery:
-            if not battery["plugged"]:
+            if not battery["plugged"] and self.off_charger_too_long(now, battery["percent"]):
                 wrong[("unplugged", "phone")] = f"{battery['percent']}%"
+            if battery["plugged"] and self.store.meta("unplugged_since"):
+                self.store.set_meta("unplugged_since", 0)
             if battery["percent"] < BATTERY_LOW:
                 wrong[("battery", "phone")] = f"{battery['percent']}%"
             if (battery.get("temp") or 0) > HOT_C:
@@ -508,12 +546,27 @@ class Watcher:
                 wrong[("disk", "phone")] = f"{disk['free'] // 2**30} GB left"
         else:
             unknown.add("disk")
-        backup = self.data["backup"] if self.data else None
-        if backup:
-            if now - backup > BACKUP_STALE_S:
-                wrong[("backup", "laptop")] = f"{int((now - backup) // 86400)} days ago"
+        # Each database's copy on its own: going by the newest of them all, one service's that had
+        # stopped stayed green while the others carried on. A database with no copy at all is one
+        # the backup missed, once the laptop is seen backing up the rest.
+        copies = (self.data.get("backups") or []) if self.data else []
+        if any(c["at"] for c in copies):
+            oldest = {}
+            for c in copies:
+                oldest[c["name"]] = min(oldest.get(c["name"], now), c["at"] or 0)
+            for name, at in oldest.items():
+                if now - at > BACKUP_STALE_S:
+                    wrong[("backup", name)] = f"{int((now - at) // 86400)} days ago" if at else "none"
         else:
             unknown.add("backup")
+        # A service whose public path went (a re-login, a `funnel reset`) is up for the monitor and
+        # out of reach for every phone and extension. Read every SWEEP_S; unreadable says nothing.
+        if self.funnel_paths is None:
+            unknown.add("funnel")
+        else:
+            for service in SERVICES:
+                if service.port and funnel_path(service) not in self.funnel_paths:
+                    wrong[("funnel", service.name)] = funnel_path(service)
         tailnet = self.tailnet
         if tailnet:
             if tailnet["state"] != "Running":
@@ -525,6 +578,40 @@ class Watcher:
         else:
             wrong.update(supervision_problems(self.supervision))
         return wrong, unknown
+
+    def plug(self):
+        """(floor percent, most seconds off the charger) from the smart plug's file, or None with no
+        file: then there is no plug, and off the charger is always worth saying."""
+        if not self.plug_path:
+            return None
+        try:
+            with open(self.plug_path, encoding="utf-8") as f:
+                lines = f.read(4096).splitlines()
+        except OSError:
+            return None
+        floor, hours = PLUG_FLOOR, PLUG_MAX_OFF_H
+        for line in lines:
+            key, _, value = line.strip().partition("=")
+            if value.isdigit() and len(value) <= 2:
+                if key == "floor":
+                    floor = int(value)
+                elif key == "max_off_hours":
+                    hours = int(value)
+        return floor, hours * 3600
+
+    def off_charger_too_long(self, now, percent):
+        """Whether the phone being off its charger is a problem: always without a plug; with one,
+        below its floor or past its time off, counted from the first minute it was seen off (kept in
+        the store, so a restart doesn't start the count again)."""
+        since = self.store.meta("unplugged_since")
+        if not since:
+            since = int(now)
+            self.store.set_meta("unplugged_since", since)
+        plug = self.plug()
+        if plug is None:
+            return True
+        floor, most = plug
+        return percent < floor or now - since >= most
 
     def check_problems(self, now, services):
         wrong, unknown = self.conditions(now, services)
@@ -560,13 +647,19 @@ class Watcher:
         if quiet:
             self.wake.set()
 
-    def now_doc(self, since_ms, feed=True):
-        self.viewer()
+    def now_doc(self, since_ms, feed=True, live=True, lean=False):
+        """The live answer. Only a page being watched (`live`) keeps the phone sampling every few
+        seconds: a page left open and unfocused asks slowly with live off, and a status check (the
+        bar widget, the phone's background check) asks `lean`, for the readings and problems alone,
+        with no points, no feed and no cards."""
+        if live and not lean:
+            self.viewer()
         return {
             **self.current, "about": self.about,
+            "quiet": bool(self.last_minute) and self.clock() - self.last_minute > QUIET_S, "quietAfterS": QUIET_S,
             "problems": self.store.incidents(limit=200, open_only=True),
-            "samples": self.points_since(since_ms),
-            "feed": list(self.feed) if feed else None,
+            "samples": [] if lean else self.points_since(since_ms),
+            "feed": list(self.feed) if feed and not lean else None,
         }
 
     def points_since(self, since_ms):

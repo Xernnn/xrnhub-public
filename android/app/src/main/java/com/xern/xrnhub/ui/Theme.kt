@@ -189,28 +189,34 @@ private val SYSTEM_COLOR = ServiceColor(Color(0xFF52525B), Color(0xFFA1A1AA))
 
 /**
  * Each service's logo tile colour (web/apps/), the same map as the web page's style.css tokens. In
- * dark mode the four dark tiles step up to just past 3:1 on the card, and xrntube and xrnnote step
+ * dark mode the five dark tiles step up to just past 3:1 on the card, and xrntube and xrnnote step
  * up with them so each family's pair stays apart; xrnhub steps above the system grey.
  */
 private val SERVICE_COLORS = mapOf(
     "calendar" to ServiceColor(Color(0xFF308FFE)),
-    "xrnloops" to ServiceColor(Color(0xFF037200), Color(0xFF2C8B27)),
+    "xrnloop" to ServiceColor(Color(0xFF037200), Color(0xFF2C8B27)),
     "xrnrule" to ServiceColor(Color(0xFFE86C05)),
     "xrnwal" to ServiceColor(Color(0xFF7B9C17)),
-    "xrninsta" to ServiceColor(Color(0xFF592AC4), Color(0xFF7F5DF6)),
+    "xrnins" to ServiceColor(Color(0xFF592AC4), Color(0xFF7F5DF6)),
     "xrnfit" to ServiceColor(Color(0xFFA20129), Color(0xFFD54451)),
     "xrnhome" to ServiceColor(Color(0xFF6C6104), Color(0xFF847A29)),
     "xrntube" to ServiceColor(Color(0xFFFF2238), Color(0xFFFF847E)),
     "xrnhub" to ServiceColor(Color(0xFF8B8F9B), Color(0xFFC0C4D1)),
     "xrnnote" to ServiceColor(Color(0xFFB68A04), Color(0xFFCDA02F)),
     "xrnimg" to ServiceColor(Color(0xFF0F889F)),
+    "xrnmail" to ServiceColor(Color(0xFF8F5126), Color(0xFFA5653B)),
+    "xrnmark" to ServiceColor(Color(0xFFAC717A)),
+    "xrnmoni" to ServiceColor(Color(0xFF039B7D)),
+    "xrndrop" to ServiceColor(Color(0xFFDE0060), Color(0xFFEF266D)),
+    "xrndocs" to ServiceColor(Color(0xFFB48A6C)),
+    "xrncards" to ServiceColor(Color(0xFF6C6096), Color(0xFF7B6FA7)),
     "tailscale" to SYSTEM_COLOR,
     "ssh" to SYSTEM_COLOR,
 )
 
 /**
  * For red-green colour blindness the tiles of a lightness run together: xrnwal's yellow-green with
- * xrntube's red, xrnnote's yellow and xrnrule's orange, and xrnfit's heart red with xrnloops' and
+ * xrntube's red, xrnnote's yellow and xrnrule's orange, and xrnfit's heart red with xrnloop's and
  * xrnhome's dark greens. Among several lines xrnwal's and xrnfit's are dashed so those still tell
  * apart. Stacks keep them apart by SERVICE_ORDER: other services sit between them.
  */
@@ -236,7 +242,7 @@ private val HABITS_DARK = listOf(
 )
 private const val HABIT_FALLBACK = 18
 
-/** xrnloops' habit colours, so a habit looks the same in both apps. */
+/** xrnloop's habit colours, so a habit looks the same in both apps. */
 @Composable
 @ReadOnlyComposable
 fun habitColor(index: Int?): Color {

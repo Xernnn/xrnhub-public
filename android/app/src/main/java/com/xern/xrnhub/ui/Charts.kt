@@ -498,7 +498,7 @@ fun Bar(share: Double, color: Color, modifier: Modifier = Modifier, tall: Dp = 8
 
 /** A bar of parts side by side, each a share of a whole that is itself `length` of the longest. */
 @Composable
-fun SplitBar(parts: List<Pair<Double, Color>>, length: Double = 1.0, modifier: Modifier = Modifier, tall: Dp = 8.dp) {
+fun SplitBar(parts: List<Pair<Double, Color>>, length: Double, modifier: Modifier = Modifier, tall: Dp = 8.dp) {
     Box(modifier.fillMaxWidth().height(tall)) {
         Row(Modifier.fillMaxWidth(length.coerceIn(0.015, 1.0).toFloat()).fillMaxHeight().clip(RoundedCornerShape(tall / 2))) {
             parts.filter { it.first > 0 }.forEach { (share, color) -> Box(Modifier.weight(share.toFloat()).fillMaxHeight().background(color)) }

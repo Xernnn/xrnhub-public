@@ -37,7 +37,8 @@ def habit(uuid, name, **over):
 
 
 def make_loops(home, habits, entries, day_start=3, user=USER):
-    folder = os.path.join(home, "xrnloops-sync", "data", "users", user)
+    """xrnloop's database for [user]."""
+    folder = os.path.join(home, "xrnloop-sync", "data", "users", user)
     os.makedirs(folder, exist_ok=True)
     db = sqlite3.connect(os.path.join(folder, "loop.sqlite"))
     db.executescript("""
@@ -77,11 +78,11 @@ def make_home(home, items, user=USER):
 
 
 def make_insta(home, songs, holds=()):
-    """xrninsta's database as its server makes it: songs (title, artists, day, genre, added ms or None)
+    """xrnins' database as its server makes it: songs (title, artists, day, genre, added ms or None)
     and holds (title, artists, note)."""
-    folder = os.path.join(home, "xrninsta", "data")
+    folder = os.path.join(home, "xrnins", "data")
     os.makedirs(folder, exist_ok=True)
-    db = sqlite3.connect(os.path.join(folder, "xrninsta.sqlite"))
+    db = sqlite3.connect(os.path.join(folder, "xrnins.sqlite"))
     db.executescript("""
         CREATE TABLE songs(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL,
             day INTEGER NOT NULL, genre TEXT NOT NULL, added INTEGER, updated INTEGER NOT NULL);
@@ -102,6 +103,57 @@ def make_calendar(home, name, files, display=None, color="#1c6fd8ff", user=USER)
     for i, text in enumerate(files):
         with open(os.path.join(folder, f"{i}.ics"), "w", encoding="utf-8") as f:
             f.write(text)
+
+
+def make_marks(home, nodes=None, devices=None, user=USER):
+    """What xrnmark-sync keeps: [nodes] as {id: (parent, title, url, or None for a folder[, added ms])}, and
+    [devices] as {id: (name, updated ms, [(title, url)])}."""
+    folder = os.path.join(home, "xrnmark-sync", "data", "users", user)
+    if nodes is not None:
+        tree = {}
+        for i, (nid, (parent, title, url, *added)) in enumerate(nodes.items()):
+            tree[nid] = {"kind": "bookmark" if url is not None else "folder", "parent": parent, "pos": f"a{i}", "title": title}
+            if url is not None:
+                tree[nid]["url"] = url
+            if added:
+                tree[nid]["ct"] = added[0]
+        write_json(os.path.join(folder, "bookmarks.json"), {
+            "version": 1, "updated": "", "by": "", "tag": "", "data": {"schema": 1, "nodes": tree, "tombstones": {}}})
+    if devices is not None:
+        write_json(os.path.join(folder, "tabs.json"), {"version": 1, "devices": {
+            did: {"name": name, "updated": at, "tabs": [{"title": t, "url": u} for t, u in tabs]}
+            for did, (name, at, tabs) in devices.items()}})
+
+
+def make_photos(home, items, albums=(), places=(), user=USER):
+    """xrnimg's library as far as the hub reads it: [items] dicts over its columns, [albums] as (id, title,
+    description, [item ids][, deleted]), [places] as (id, name, region, country)."""
+    path = os.path.join(home, "xrnimg-sync", "data", "users", user, "photos.sqlite")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE items(id TEXT PRIMARY KEY, kind TEXT NOT NULL, taken_utc INTEGER, tz_min INTEGER,
+            edit_utc INTEGER, edit_tz INTEGER, archived INTEGER NOT NULL DEFAULT 0, trashed_at INTEGER,
+            created INTEGER NOT NULL, place_id INTEGER, city_id INTEGER);
+        CREATE TABLE albums(id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+            created INTEGER NOT NULL, updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE album_items(album_id TEXT NOT NULL, item_id TEXT NOT NULL, member INTEGER NOT NULL,
+            PRIMARY KEY(album_id, item_id));
+    """)
+    for it in items:
+        row = {"kind": "photo", "created": 1, **it}
+        db.execute(f"INSERT INTO items({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    for aid, title, about, members, *deleted in albums:
+        db.execute("INSERT INTO albums VALUES(?,?,?,1,1,?)", (aid, title, about, int(bool(deleted and deleted[0]))))
+        db.executemany("INSERT INTO album_items VALUES(?,?,1)", [(aid, m) for m in members])
+    db.commit()
+    db.close()
+    if places:
+        db = sqlite3.connect(os.path.join(home, "xrnimg-sync", "data", "places.sqlite"))
+        db.execute("CREATE TABLE places(id INTEGER PRIMARY KEY, name TEXT, region TEXT, country TEXT)")
+        db.executemany("INSERT INTO places VALUES(?,?,?,?)", places)
+        db.commit()
+        db.close()
 
 
 class FakePhone:

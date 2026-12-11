@@ -16,6 +16,8 @@ const PLACES = {
   Telegram: "M21 4 3 11l6 2.5L11 20l3.5-4.5L19 19zM9 13.5 21 4",
 };
 const RELEASE_WORDS = { phone: "Phone app", extension: "Extension" };
+// The place each kind of release is the version of.
+const RELEASE_PLACE = { phone: "Phone", extension: "Browser" };
 
 let timer = 0;
 
@@ -38,6 +40,35 @@ export const agoWords = (seconds) => `${sinceNow(seconds)} ago`;
 
 export const releaseWords = (released) =>
   released.map((r) => `${RELEASE_WORDS[r.kind] ?? r.kind} ${r.version}`).join(" · ");
+
+/** "1.0.0", or each place's where the parts are numbered apart: "Phone 1.0.0 · Laptop 1.2.0". */
+export const versionWords = (versions) =>
+  versions.map((v) => (v.on ? `${v.on} ${v.version}` : v.version)).join(" · ");
+
+/** Dotted versions number by number: 1.1 is 1.1.0. */
+export function sameVersion(a, b) {
+  if (a == null || b == null) return false;
+  const [left, right] = [a, b].map((text) => text.split(".").map((part) => parseInt(part, 10) || 0));
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) if ((left[i] ?? 0) !== (right[i] ?? 0)) return false;
+  return true;
+}
+
+/** The catalogue's version for what a release is of: that place's own, or the app's one number. */
+export function versionFor(app, kind) {
+  const versions = app.versions ?? [];
+  const place = RELEASE_PLACE[kind];
+  return (versions.find((v) => v.on === place) ?? versions.find((v) => v.on == null))?.version ?? null;
+}
+
+/** What the laptop has installed, and another version still running from before: "1.3.0 · running 1.2.0". */
+export function laptopWords(laptop) {
+  if (!laptop) return null;
+  const running = laptop.running?.length ? `running ${laptop.running.join(", ")}` : null;
+  return [laptop.version, running].filter(Boolean).join(" · ") || null;
+}
+
+/** The releases the server hands out that aren't the repo's version: an update not out yet, or one ahead. */
+export const otherReleases = (app) => (app.released ?? []).filter((r) => !sameVersion(r.version, versionFor(app, r.kind)));
 
 function fact(label, value, tone) {
   return h("div", { class: "app-fact" }, h("span", null, label), h("b", tone ? { class: tone } : null, value));
@@ -62,8 +93,20 @@ function facts(app) {
   if (app.backup) {
     rows.push(fact("Last backup", agoWords(app.backup), Date.now() / 1000 - app.backup > BACKUP_OK_S ? "bad" : null));
   }
-  if (app.released?.length) rows.push(fact("Released", releaseWords(app.released)));
+  if (app.versions?.length) rows.push(fact("Version", versionWords(app.versions)));
+  const released = otherReleases(app);
+  if (released.length) rows.push(fact("Released", releaseWords(released)));
+  const laptop = laptopWords(app.laptop);
+  if (laptop) rows.push(fact("On the laptop", laptop));
   return rows.length ? h("div", { class: "app-facts" }, rows) : null;
+}
+
+/** One GitHub link, or one a place where the app is in more than one repo. */
+function repoLinks(app) {
+  const repos = app.repos ?? [];
+  if (repos.length < 2) return h("a", { href: app.repoUrl, target: "_blank", rel: "noopener noreferrer" }, "GitHub");
+  return repos.map((r) =>
+    h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", title: `${r.repo} on GitHub` }, r.on ?? r.repo));
 }
 
 function appCard(app) {
@@ -76,10 +119,11 @@ function appCard(app) {
           app.runs.map((place) => h("li", null, PLACES[place] && line(PLACES[place]), place))))),
     facts(app),
     h("div", { class: "app-foot" },
-      h("span", { class: `vis${app.public ? " public" : ""}` }, app.public ? "Public repo" : "Private repo"),
+      h("span", { class: `vis${app.public ? " public" : ""}` },
+        `${app.public ? "Public" : "Private"} ${(app.repos?.length ?? 0) > 1 ? "repos" : "repo"}`),
       h("div", { class: "app-links" },
-        app.web && h("a", { href: app.web }, "Open"),
-        h("a", { href: app.repoUrl, target: "_blank", rel: "noopener noreferrer" }, "GitHub"))));
+        app.web && h("a", { class: "open", href: app.web }, "Open"),
+        repoLinks(app))));
 }
 
 function jump(name) {
@@ -92,7 +136,8 @@ function jump(name) {
 
 /** How many facts a card shows. */
 const factCount = (app) =>
-  [serverOf(app), holdsWords(app), app.lastIn, app.backup, app.released?.length].filter(Boolean).length;
+  [serverOf(app), holdsWords(app), app.lastIn, app.backup, app.versions?.length, otherReleases(app).length, laptopWords(app.laptop)]
+    .filter(Boolean).length;
 
 /** The apps in grids by how many facts each shows, most first: a row holds cards of one height. */
 function grids(apps) {

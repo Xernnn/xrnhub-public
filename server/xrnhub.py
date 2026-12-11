@@ -4,7 +4,7 @@
 The server reads the other services' files read-only and writes nothing back; its own records are
 the events apps send it, the nudges that fired, the health records xrnfit sends (kept for good:
 there's no other copy), and the monitor's history of the phone it runs on.
-The page ticks habits itself, through xrnloops' own API on the same origin. Same habits as the
+The page ticks habits itself, through xrnloop's own API on the same origin. Same habits as the
 other sync services: standard library plus `bcrypt`, published under a path (/xrnhub) by a reverse
 proxy such as Tailscale Funnel, which may or may not strip that prefix.
 
@@ -25,6 +25,30 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     POST   /api/health              {"source", "upsert": [{id, kind, ...}], "delete": [id]}: steps,
                                     heart rate, sleep, weight, SpO2 and stress, replaced whole by
                                     (source, id)
+    POST   /api/health/delete       {"source", "id"} or {"source", "kind", "at": ms}: one record taken
+                                    back by hand (a guest's weighing); answers {deleted}, 0 if gone
+
+    xrnkey, the keyboard, which has no network of its own; the phone app talks for it
+    (hublib/keyboard.py):
+    GET    /api/keyboard/update             its newest release as its release script published it,
+                                            {versionCode, versionName, apk, size, sha256}; 404 if none
+    GET    /api/keyboard/update/<apk>       that APK; Range: bytes=N- (and If-Range: <ETag>) gets
+                                            the rest of a download that broke off, 206
+    GET    /api/keyboard/words?since=N      its personal words changed after seq N, a page at a time
+                                            (&limit=, at most 20000): {seq, next, more, words:
+                                            [[key, count, at]]}, a deleted word's count null; 410
+                                            {purged} for an N from before deleted words were purged
+    POST   /api/keyboard/words              {"base": N, "changes": [[key, count|null, at], ...]}: what
+                                            changed on a device since it read N, at most 5000 and
+                                            the body limit at once; answers {from, seq}. 409, nothing
+                                            applied, when it would delete too many words, unless it
+                                            also says "clearAll": true
+
+    xrnfit, which has no server of its own, fetches its own releases the same way (its
+    scripts/release.py publishes them to <data>/update/xrnfit/):
+    GET    /api/xrnfit/update               its newest release, {versionCode, versionName, apk, size,
+                                            sha256}; 404 if none
+    GET    /api/xrnfit/update/<apk>         that APK, resumable with Range as the keyboard's
 
     The personal API, read-only (docs/api.md). A read-only token works here and nowhere else:
     GET    /api/v1                        what's here, and what each source holds
@@ -32,7 +56,7 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     GET    /api/v1/habits/entries         ?from=&to=&habit=
     GET    /api/v1/calendar               ?from=&to=, repeats worked out
     GET    /api/v1/money                  accounts and balances, categories, budgets, repeats, savings
-    GET    /api/v1/money/transactions     ?from=&to=
+    GET    /api/v1/money/transactions     ?from=&to=, or ?id= for one
     GET    /api/v1/inventory              the home inventory and shopping list
     GET    /api/v1/songs                  the song-of-the-day list and what's on hold (the owner's)
     GET    /api/v1/blocks                 xrnrule's blocks and today's use
@@ -48,12 +72,20 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     GET    /api/v1/health/steps           ?from=&to=&every=, steps in buckets of `every` minutes
     GET    /api/v1/health/sleep           ?from=&to=, each sleep with its stages
     GET    /api/v1/health/weight          ?from=&to=, every weighing
+    GET    /api/v1/search                 ?q=&source=&limit=, everything above found by its words, with
+                                          the bookmarks, open tabs and photo albums (hublib/search.py).
+                                          The text searched for is never in the log (SEARCHED)
 
     The monitor, for the first user in the users file only:
     GET    /api/server/now?since=MS       every gauge and service, live points since MS, and xrnfit's
-                                          card (`health`); &feed=1 adds the latest requests
+                                          card (`health`); &feed=1 adds the latest requests; &live=0
+                                          (a page not being looked at) doesn't keep the phone
+                                          sampling every 3 s; &lean=1 (the widget, the phone's
+                                          background check) is the readings and problems alone
     GET    /api/server/history?range=R    charts; R is 1h 6h 24h 7d 30d 90d; &service=NAME for one,
                                           xrnfit too (its requests to the hub)
+    GET    /api/server/names              which services the pages chart ({charts}) and whose logs they
+                                          pick ({logs}), in order: what the monitor watches
     GET    /api/server/services           30 days of uptime, what went wrong, xrnfit's readings a day
     GET    /api/server/traffic?range=R    requests by service, busiest paths, who's calling
     GET    /api/server/data               what each app holds, what came in, how long the disk lasts
@@ -62,15 +94,21 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
                                           &routine=0 leaves out requests answered 2xx/3xx, &sig= keeps one message
     GET    /api/server/logstats?range=R   lines by level and service over time, warnings and errors by
                                           message; &service=NAME for one
+    GET    /api/server/health-export      ?format=csv|json&from=&to=: the health history as a file to keep
+                                          (`xrnhub.py health export` writes the same on the server)
     POST   /api/server/restart            {"service"}: restarts it; the hub, ssh and Tailscale can't be
 
-Everything under /api needs Basic auth, or the sign-in cookie with an X-Xrn-Client header; /api/v1
-also takes `Authorization: Bearer <token>`. Any other path serves web/.
+Everything under /api needs Basic auth, a device token (`Authorization: Bearer xrndev_...`: a login
+of its own for one device and the services it names, made and revoked by the server's owner in
+device-tokens.json beside the users file; hublib/devices.py), or the sign-in cookie with an
+X-Xrn-Client header; /api/v1 also takes a read-only token, `Authorization: Bearer xrnhub_...`. A
+device token can't make a cookie. Any other path serves web/.
 
     python3 xrnhub.py --data ~/xrnhub/data --users ~/.config/xrn-sync/users --home ~
     python3 xrnhub.py token add|list|revoke ... --data ~/xrnhub/data --users ~/.config/xrn-sync/users
 """
 import argparse
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -79,18 +117,18 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hublib import api, apps, daybook, health, login, logscan, metrics, review, rules, tokens  # noqa: E402
+from hublib import api, apps, daybook, devices, health, keyboard, laptop, login, logscan, metrics, review, rules, search, tokens  # noqa: E402
 from hublib.inventory import Inventory  # noqa: E402
 from hublib.log import BadEvent, HubLog  # noqa: E402
 from hublib.machine import BY_NAME, SERVICES, Machine, answers  # noqa: E402
 from hublib.sources import Sources, parse_day, read_json  # noqa: E402
-from hublib.watcher import FIT, LEVELS, BadRestart, TooSoon, Watcher  # noqa: E402
+from hublib.watcher import FIT, LEVELS, BadRestart, TooSoon, Watcher, service_names  # noqa: E402
 
 MAX_BODY = 256 * 1024
 # How many lists and objects deep a request body may go. The apps' own nest a handful. Within
@@ -115,6 +153,13 @@ WEB_TYPES = {
     ".webmanifest": "application/manifest+json",
 }
 WEB_NAME = re.compile(r"(?:fonts/|apps/)?[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+# How long a download may wait on a reader that has stopped reading before it gives up. A phone on
+# mobile data behind a VPN stalls for a minute and more; at the handler's own 60 s the 40 MB
+# keyboard APK was cut off and had to start again.
+DOWNLOAD_STALL_S = 15 * 60
+BYTE_RANGE = re.compile(r"bytes=(\d{0,15})-(\d{0,15})")
+DAY_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
+FIT_UPDATE = "/api/xrnfit/update"  # xrnfit's releases, kept here as the keyboard's are
 MAX_LOG_LINES = 300
 MAX_LOG_SEARCH = 80
 BASE_HEADERS = {
@@ -137,6 +182,7 @@ class Hub:
         self.web = web
         self.login = login.Login(users, data)
         self.tokens = tokens.Tokens(data, self.login.names)
+        self.devices = devices.DeviceTokens(users, "xrnhub")
         self.log = HubLog(data)
         self.sources = {}
         self.sources_lock = threading.Lock()
@@ -151,8 +197,9 @@ class Hub:
         self.monitor = Watcher(
             self.machine, metrics.Store(data),
             Inventory(home, self.login.names, self.source, self.machine.prefix, self.log),
+            plug_path=os.path.join(data, "smart-plug"),
         )
-        self.apps = apps.AppsPage(home)
+        self.apps = apps.AppsPage(home, hub_data=data)
 
     def source(self, user):
         with self.sources_lock:
@@ -166,8 +213,12 @@ class Hub:
     def read_rules(self, user):
         doc = read_json(self.rules_path(user))
         if isinstance(doc, dict) and isinstance(doc.get("rules"), list):
+            offered = doc.get("offered")
+            if not isinstance(offered, list):
+                offered = rules.FIRST_STARTERS
             try:
-                return {"version": int(doc.get("version", 1)), "rules": rules.clean_rules(doc["rules"])}
+                saved = rules.clean_rules(doc["rules"])
+                return {"version": int(doc.get("version", 1)), "rules": rules.with_new_starters(saved, offered)}
             except (rules.BadRule, ValueError, TypeError):
                 pass
         return {"version": 0, "rules": rules.starter_rules()}
@@ -177,7 +228,9 @@ class Hub:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         tmp = f"{path}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": version, "rules": new_rules}, f, ensure_ascii=False, separators=(",", ":"))
+            # Every starter there is has now been offered: one deleted in this save doesn't come back.
+            json.dump({"version": version, "rules": new_rules, "offered": rules.starter_ids()}, f,
+                      ensure_ascii=False, separators=(",", ":"))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -230,7 +283,10 @@ class Hub:
         MONITOR_STALE_S old, and then kept SERVICE_CACHE_S."""
         answering = self.monitor.answering
         if answering and self.monitor.clock() - self.monitor.last_minute < MONITOR_STALE_S:
-            return [{"name": s.name, "up": answering.get(s.name, True)}
+            # Down as the alerts have it: an open incident, after DOWN_AFTER_S. One missed probe
+            # (a restart, a slow answer on the busy phone) had the sidebar say "down" alone.
+            down = {target for kind, target in self.monitor.store.open_incidents() if kind == "down"}
+            return [{"name": s.name, "up": s.name not in down}
                     for s in SERVICES if s.health and s.name != "xrnhub"]
         at, known = self.service_cache
         if time.monotonic() - at < SERVICE_CACHE_S and known:
@@ -242,7 +298,8 @@ class Hub:
         return found
 
     def background_tick(self):
-        """One pass: the calendar and rules, each when due. Nothing here stops the next."""
+        """One pass: the calendar and rules, each when due, and what search needs read before it is first
+        asked. Nothing here stops the next."""
         names = self.login.names()
         for user in names:
             self.source(user).calendar.refresh()
@@ -254,6 +311,8 @@ class Hub:
                 self.run_rules(user)
             if prune_due:
                 self.log.prune(user)
+        for i, user in enumerate(names):
+            search.finder(self.source(user)).warm(owner=i == 0)
         self.last_rules = clock if rules_due else self.last_rules
         self.last_prune = clock if prune_due else self.last_prune
 
@@ -332,6 +391,9 @@ def nested_within(value, limit):
     return True
 
 
+# What send() gzips. Fonts and pictures are packed already.
+PACKED = ("text/", "application/json", "application/manifest+json", "image/svg+xml")
+
 ETAGS = {}  # web file -> ((mtime ns, size, inode), its ETag)
 
 
@@ -354,6 +416,11 @@ def etag_of(path):
 # of its own for the monitor's log reader (hublib/logscan.py). Escaped as http.server's own
 # log_message, replaced here, does.
 LOG_ESCAPES = str.maketrans({**{c: f"\\x{c:02x}" for c in (*range(0x20), *range(0x7F, 0xA0))}, "\\": "\\\\"})
+
+
+# What someone searches for stays out of the log, on every route that takes a q=: everything after it goes,
+# whatever was typed unescaped into an address included, up to the HTTP version.
+SEARCHED = re.compile(r"((?:[?&]|%3f|%26)q(?:=|%3d)).*?(?= HTTP/[\d.]+$|$)", re.I | re.S)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -391,6 +458,15 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def log_request(self, code="-", size="-"):
+        line = SEARCHED.sub(r"\1…", self.requestline)
+        self.log_message('"%s" %s %s', line, getattr(code, "value", code), size)
+
+    def log_error(self, fmt, *a):
+        # http.server quotes a request line it couldn't read, "Bad request syntax ('GET /api/...')", and the
+        # line is logged by log_request as well, without what was searched for.
+        self.log_message(fmt, *(x.partition(" (")[0] if isinstance(x, str) else x for x in a))
+
     def log_message(self, fmt, *a):
         headers = getattr(self, "headers", None)  # none yet on a request line that didn't parse
         who = "".join(caller(self).split()) or "-" if headers else "-"
@@ -411,7 +487,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None, cache="no-store"):
         if isinstance(body, str):
-            body = body.encode()
+            body = body.encode(errors="replace")  # half an emoji in someone's title mustn't cost the whole answer
+        packs = ctype.startswith(PACKED)
+        if packs and len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body, 6)  # the phone asks over mobile data, and JSON packs to a quarter or less
+            headers = {**(headers or {}), "Content-Encoding": "gzip"}
         self.send_response(code)
         self.send_header("Cache-Control", cache)
         for k, v in BASE_HEADERS.items():
@@ -419,6 +499,8 @@ class Handler(BaseHTTPRequestHandler):
         if code != 304:
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if packs:
+                self.send_header("Vary", "Accept-Encoding")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         if self.headers.get("Transfer-Encoding") or (
@@ -471,6 +553,24 @@ class Handler(BaseHTTPRequestHandler):
             if user:
                 return user
         addr = client_address(self)
+        if header and header.startswith("Bearer "):
+            # A token is looked at before the count: its 256-bit secret is out of any guesser's
+            # reach, so a right one is never refused for the wrong passwords others sent from the
+            # same address (one stale app on the laptop locked out the window, the widgets and the
+            # scripts behind it). It settles nothing either. A wrong one is counted below.
+            user, elsewhere = self.hub.devices.check(header)
+            if elsewhere:
+                # A device token for other services: its secret was right, so it guessed nothing,
+                # and a 401 would say the token is wrong.
+                self.send(403, "this device's login doesn't reach xrnhub")
+                return None
+            if not user and token_ok:
+                user, outside = self.hub.tokens.check(header, self.route())
+                if outside:  # a read-only token limited to other parts of the API: as above
+                    self.send(403, "this token doesn't reach that")
+                    return None
+            if user:
+                return user
         # A password holds a place in the count while it is checked (reserve_guess).
         if not (auth.reserve_guess(addr) if header else not auth.locked_out(addr)):
             if header:  # as below: a request with no password guessed nothing, and isn't held
@@ -480,18 +580,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         right = None
         try:
-            # A password already found right is a session, not a login, and a token is never a
-            # password: neither settles anything. A device sending its password with every request,
-            # or a script using a token, cleared the count for its whole address, so a guesser
-            # behind the same one never ran out of guesses.
+            # A password already found right is a session, not a login: it settles nothing. A
+            # device sending its password with every request cleared the count for its whole
+            # address, so a guesser behind the same one never ran out of guesses.
             user = auth.cached_basic(header)
             if not user:
                 user = auth.check_basic(header)
-                right = True if user else None
-            if not user and token_ok:
-                user = self.hub.tokens.user_for(header)
-            if not user:
-                right = False
+                right = True if user else False
         finally:
             if header:
                 auth.settle_guess(addr, login.basic_login(header)[0], right)
@@ -517,6 +612,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.get_server(path)
         if path == "/api/v1" or path.startswith("/api/v1/"):
             return self.get_v1(path)
+        if path in ("/api/keyboard/update", "/api/keyboard/words") or path.startswith("/api/keyboard/update/"):
+            return self.get_keyboard(path)
+        if path == FIT_UPDATE or path.startswith(FIT_UPDATE + "/"):
+            return self.get_fit_update(path)
         known = ("/api/today", "/api/day", "/api/review", "/api/services", "/api/rules", "/api/apps")
         if path not in known:
             return self.send(404, "not found")
@@ -552,9 +651,115 @@ class Handler(BaseHTTPRequestHandler):
             doc = api.answer(path, ask)
         except api.BadRequest as e:
             return self.send(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            if path.rstrip("/") != "/api/v1/search":
+                raise
+            # A traceback can quote the text searched for.
+            self.log_error("search failed: %s", type(e).__name__)
+            return self.send(500, "search failed")
         if doc is None:
             return self.send(404, "not found")
         return self.send_json(doc)
+
+    def get_keyboard(self, path):
+        # The login comes first, so a caller without one can't even tell whether a release exists.
+        user = self.who()
+        if not user:
+            return None
+        if path == "/api/keyboard/words":
+            try:
+                since = int(self.query("since", "0"))
+                limit = int(self.query("limit", str(keyboard.PAGE)))
+            except ValueError:
+                return self.send(400, "bad since or limit")
+            if since < 0 or not 1 <= limit <= keyboard.MAX_PAGE:
+                return self.send(400, "bad since or limit")
+            try:
+                return self.send_json(keyboard.pull(self.hub.log.db(user), since, limit))
+            except keyboard.WordsPurged as e:
+                return self.send_purged(e)
+        return self.send_release(path, "/api/keyboard/update", keyboard.APP)
+
+    def get_fit_update(self, path):
+        # As the keyboard's: the login first, a session or the phone's device login.
+        if not self.who():
+            return None
+        return self.send_release(path, FIT_UPDATE, FIT)
+
+    def send_release(self, path, route, app):
+        """[app]'s release at [route] (app.json, cleaned), or its APK at [route]/<apk>."""
+        if path == route:
+            found = keyboard.release(self.hub.data, app)
+            return self.send_json(found) if found else self.send(404, "no release yet")
+        found = keyboard.apk_path(self.hub.data, path.removeprefix(route + "/"), app)
+        if not found:
+            return self.send(404, "not found")
+        return self.send_file(found, "application/vnd.android.package-archive")
+
+    def send_file(self, path, ctype):
+        """A file streamed as it is: an APK runs to tens of megabytes, too many to read in whole. A
+        download that broke off picks up where it stopped: `Range: bytes=N-` gets the rest (206),
+        and `If-Range` with the ETag makes sure the part kept is of this same file, else the whole
+        file comes again (200). A reader that stalls is waited for DOWNLOAD_STALL_S."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return self.send(404, "not found")
+        with f:
+            # The release script swaps files in by rename, so the file opened is one whole version.
+            st = os.fstat(f.fileno())
+            size = st.st_size
+            tag = f'"{st.st_size:x}-{st.st_mtime_ns:x}-{st.st_ino:x}"'
+            part = self.byte_range(size, tag)
+            if part == "unsatisfiable":
+                return self.send(416, "range not satisfiable", headers={"Content-Range": f"bytes */{size}", "ETag": tag})
+            first, last = part or (0, size - 1)
+            self.send_response(206 if part else 200)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in BASE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(max(last - first + 1, 0)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
+            if part:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.end_headers()
+            if self.command != "HEAD":
+                f.seek(first)
+                left = last - first + 1
+                self.connection.settimeout(DOWNLOAD_STALL_S)
+                try:
+                    while left > 0:
+                        chunk = f.read(min(left, 64 * 1024))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                finally:
+                    self.connection.settimeout(self.timeout)
+        return None
+
+    def byte_range(self, size, tag):
+        """(first, last) for a single `Range: bytes=...` this file can answer with a part, None for
+        the whole file (no Range, one this server doesn't take, or an If-Range of another version),
+        or "unsatisfiable" for one that starts past the end."""
+        m = BYTE_RANGE.fullmatch((self.headers.get("Range") or "").strip())
+        if not m or not (m[1] or m[2]):
+            return None
+        if_range = self.headers.get("If-Range")
+        if if_range is not None and if_range.strip() != tag:
+            return None
+        if not m[1]:  # the last N bytes
+            n = int(m[2])
+            return (max(size - n, 0), size - 1) if n and size else None
+        first = int(m[1])
+        last = min(int(m[2]), size - 1) if m[2] else size - 1
+        if m[2] and int(m[2]) < first:
+            return None
+        if first >= size:
+            return "unsatisfiable"
+        return first, last
 
     def owner(self):
         """The signed-in owner, or None once a refusal has been answered. The monitor shows every
@@ -566,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
         return user
 
     def get_server(self, path):
-        known = ("now", "history", "services", "traffic", "data", "security", "logs", "logstats")
+        known = ("now", "history", "services", "traffic", "data", "security", "logs", "logstats", "names", "health-export")
         page = path.removeprefix("/api/server/")
         if page not in known:
             return self.send(404, "not found")
@@ -579,10 +784,16 @@ class Handler(BaseHTTPRequestHandler):
                 since = int(self.query("since", "0"))
             except ValueError:
                 return self.send(400, "bad since")
-            doc = watcher.now_doc(since, feed=self.query("feed", "") == "1")
-            # xrnfit has no service to list, so it comes as a card of its own.
-            doc["health"] = self.hub.fit_card(user)
+            lean = self.query("lean", "") == "1"
+            doc = watcher.now_doc(since, feed=self.query("feed", "") == "1", live=self.query("live", "1") != "0", lean=lean)
+            if not lean:
+                # xrnfit has no service to list, so it comes as a card of its own.
+                doc["health"] = self.hub.fit_card(user)
+                # And what the laptop's privacy check last reported (hublib/laptop.py).
+                doc["laptop"] = laptop.card(self.hub.log, user)
             return self.send_json(doc)
+        if page == "names":
+            return self.send_json(service_names())
         if page == "services":
             return self.send_json(watcher.services_doc())
         if page == "data":
@@ -591,6 +802,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(watcher.security_doc())
         if page == "logs":
             return self.get_logs(watcher)
+        if page == "health-export":
+            return self.get_health_export(user)
         range_name = self.query("range", "24h")
         if range_name not in metrics.RANGES:
             return self.send(400, "bad range")
@@ -602,6 +815,55 @@ class Handler(BaseHTTPRequestHandler):
         if page == "logstats":
             return self.send_json(watcher.log_stats(range_name, service or None))
         return self.send_json(watcher.history_doc(range_name, service or None))
+
+    def get_health_export(self, user):
+        """The health history as a file to keep, for the owner alone: tokens don't reach here."""
+        fmt = self.query("format", "json")
+        if fmt not in health.EXPORT_FORMATS:
+            return self.send(400, "format is csv or json")
+        days = []
+        for name in ("from", "to"):
+            text = self.query(name, "")
+            day = None
+            if text:
+                try:
+                    day = date.fromisoformat(text) if DAY_TEXT.fullmatch(text) else None
+                except ValueError:
+                    day = None
+                if day is None or not 1900 <= day.year <= 2100:
+                    return self.send(400, f"bad {name}")
+            days.append(day.isoformat() if day else None)
+        lo, hi = days
+        if lo and hi and lo > hi:
+            return self.send(400, "from is after to")
+        name = health.export_name(fmt, lo, hi, date.today().isoformat())
+        ctype = "text/csv; charset=utf-8" if fmt == "csv" else "application/json; charset=utf-8"
+        pieces = health.export(self.hub.log.db(user), fmt, lo, hi)
+        return self.send_stream(pieces, ctype, {"Content-Disposition": f'attachment; filename="{name}"'})
+
+    def send_stream(self, pieces, ctype, headers):
+        """A 200 written out as its [pieces] come, chunked: the whole of it is never held at once."""
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        for k, v in BASE_HEADERS.items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Transfer-Encoding", "chunked")
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command == "HEAD":
+            return None
+        self.connection.settimeout(DOWNLOAD_STALL_S)
+        try:
+            for piece in pieces:
+                data = piece.encode()
+                if data:
+                    self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data))
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            self.connection.settimeout(self.timeout)
+        return None
 
     def get_logs(self, watcher):
         service = self.query("service", "")
@@ -637,12 +899,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/server/restart":
             return self.post_restart()
         if path == "/api/session":
+            # A device token can't become a cookie, which every page here would take for 30 days.
+            header = self.headers.get("Authorization")
+            if header and not header.startswith("Basic "):
+                return self.send(401, "login required")
             user = self.who()
             if not user:
                 return None
             cookie = login.session_cookie(self.hub.login.make_session(user), login.SESSION_S)
             return self.send(200, '{"ok":true}', "application/json", {"Set-Cookie": cookie})
-        if path not in ("/api/events", "/api/nudges/dismiss", "/api/health"):
+        if path not in ("/api/events", "/api/nudges/dismiss", "/api/health", "/api/health/delete", "/api/keyboard/words"):
             return self.send(404, "not found")
         user = self.who()
         if not user:
@@ -654,6 +920,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.post_dismiss(user, doc)
         if path == "/api/health":
             return self.post_health(user, doc)
+        if path == "/api/health/delete":
+            try:
+                gone = health.delete_one(self.hub.log, user, doc)
+            except health.BadHealth as e:
+                return self.send(400, str(e))
+            self.hub.fit_cache.pop(user, None)
+            return self.send_json({"deleted": gone})
+        if path == "/api/keyboard/words":
+            return self.post_words(user, doc)
         events = doc.get("events") if isinstance(doc, dict) else None
         if not isinstance(events, list) or not 1 <= len(events) <= 200:
             return self.send(400, 'body must be {"events": [...]}')
@@ -670,6 +945,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, str(e))
         self.hub.fit_cache.pop(user, None)
         return self.send_json({"upserted": upserted, "deleted": deleted})
+
+    def post_words(self, user, doc):
+        try:
+            return self.send_json(keyboard.push(self.hub.log.db(user), doc))
+        except keyboard.BadWords as e:
+            return self.send(400, str(e))
+        except keyboard.TooManyDeletions as e:
+            # Nothing applied: the device keeps its base and asks its owner (`"clearAll": true`).
+            refused = {"error": "too many deletions", "deleting": e.deleting, "held": e.held, "limit": e.limit}
+            return self.send(409, json.dumps(refused), "application/json; charset=utf-8")
+        except keyboard.WordsPurged as e:
+            return self.send_purged(e)
+
+    def send_purged(self, e):
+        """A cursor from before the tombstones were purged: the device syncs as if for the first time."""
+        return self.send(410, json.dumps({"error": "words purged", "purged": e.purged}), "application/json; charset=utf-8")
 
     def parse_past_day(self, text):
         """A date that has happened, inside what the hub keeps; None otherwise."""
@@ -744,6 +1035,9 @@ class HubServer(ThreadingHTTPServer):
     else is a fault here and keeps its traceback."""
 
     daemon_threads = True
+    # Five, the default, is fewer than the files a page asks for together: the rest waited a second
+    # for their next try, or were cut off.
+    request_queue_size = 128
 
     def handle_error(self, request, client_address):
         error = sys.exc_info()[1]
@@ -756,6 +1050,8 @@ class HubServer(ThreadingHTTPServer):
 def main():
     if sys.argv[1:2] == ["token"]:
         return tokens.cli(sys.argv[2:])
+    if sys.argv[1:2] == ["health"]:
+        return health.cli(sys.argv[2:])
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5238)

@@ -9,7 +9,9 @@ import com.xern.xrnhub.data.Runway
 import com.xern.xrnhub.data.bytes
 import com.xern.xrnhub.data.degrees
 import com.xern.xrnhub.data.duration
+import com.xern.xrnhub.data.alertWords
 import com.xern.xrnhub.data.besideHub
+import com.xern.xrnhub.data.clearedWords
 import com.xern.xrnhub.data.fitAgo
 import com.xern.xrnhub.data.incidentWords
 import com.xern.xrnhub.data.logText
@@ -82,11 +84,22 @@ class WordsTest {
     @Test fun radicale_goes_by_xrncal_on_screen() {
         assertEquals("xrncal", serviceName("calendar"))
         assertEquals("Tailscale", serviceName("tailscale"))
-        assertEquals("xrnloops", serviceName("xrnloops"))
+        assertEquals("xrnloop", serviceName("xrnloop"))
         assertEquals("xrncal is down", problemWords(Incident("down", "calendar")))
         assertEquals("xrncal restarted", incidentWords(Incident("restart", "calendar")))
         assertEquals("Restart of xrnrule failed", incidentWords(Incident("restarted", "xrnrule", detail = "failed")))
         assertEquals("Phone rebooted", incidentWords(Incident("reboot")))
+    }
+
+    @Test fun a_service_off_the_internet_is_named_as_the_web_page_names_it() {
+        // The hub opens a `funnel` problem when a service's public path goes (web/serverkit.js has
+        // its words); the phone said only "funnel", and "funnel is over", whichever service it was.
+        val gone = Incident("funnel", "xrnmark", detail = "/xrnmark")
+        assertEquals("xrnmark off the internet", problemWords(gone))
+        assertEquals("xrnmark was off the internet", incidentWords(gone))
+        assertEquals("xrnmark is off the internet", alertWords(gone))
+        assertEquals("xrnmark is back on the internet", clearedWords("funnel", "xrnmark"))
+        assertEquals("xrncal is off the internet", alertWords(Incident("funnel", "calendar", detail = "/")))
     }
 
     @Test fun an_unknown_kind_still_says_something() {
@@ -129,8 +142,8 @@ class WordsTest {
     }
 
     @Test fun xrnfit_is_listed_right_after_the_hub_that_keeps_its_data() {
-        val names = listOf("calendar", "xrnhub", "xrninsta", "ssh")
-        assertEquals(listOf("calendar", "xrnhub", "xrnfit", "xrninsta", "ssh"), besideHub(names, names, "xrnfit"))
+        val names = listOf("calendar", "xrnhub", "xrnins", "ssh")
+        assertEquals(listOf("calendar", "xrnhub", "xrnfit", "xrnins", "ssh"), besideHub(names, names, "xrnfit"))
         assertEquals(names, besideHub(names, names, null))
         // With no hub listed it goes last rather than nowhere.
         assertEquals(listOf("ssh", "xrnfit"), besideHub(listOf("ssh"), listOf("ssh"), "xrnfit"))

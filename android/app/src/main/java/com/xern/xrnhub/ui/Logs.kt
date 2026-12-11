@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.xern.xrnhub.data.LogRow
 import com.xern.xrnhub.data.LogStatsDoc
 import com.xern.xrnhub.data.LogsDoc
+import com.xern.xrnhub.data.LOG_PICKS
 import com.xern.xrnhub.data.SERVICE_ORDER
 import com.xern.xrnhub.data.serviceName
 import java.net.URLEncoder
@@ -45,8 +46,6 @@ private const val TYPE_PAUSE_MS = 300L
 private const val LINES = 100
 private val LOG_RANGES = listOf("24h" to "24h", "7d" to "7d", "30d" to "30d")
 private val LEVELS = listOf("info" to "All", "warn" to "Warnings", "error" to "Errors")
-/** The services the Logs page can pick, by tile, as the web page's. */
-val LOG_PICKS = listOf("calendar", "xrnhub", "xrnfit", "xrnloops", "xrnrule", "xrntube", "xrnhome", "xrnwal", "xrninsta", "ssh")
 
 private fun encoded(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
 
@@ -149,7 +148,7 @@ internal fun LogsBody(
             }
             item {
                 val (labels, tips) = bucketLabels(s.at, s.bucket)
-                val named = (SERVICE_ORDER + "ssh").filter { it in s.services }
+                val named = (SERVICE_ORDER + LOG_PICKS.filter { it !in SERVICE_ORDER }).filter { it in s.services }
                 StackCard("Warnings by service", StackData(labels, tips, named.map { name ->
                     val series = s.services.getValue(name)
                     Stack(serviceName(name), s.at.indices.map { (series["warn"]?.getOrNull(it) ?: 0.0) + (series["error"]?.getOrNull(it) ?: 0.0) }, colorOf(name), name)

@@ -1,0 +1,99 @@
+/* The Search page. A file of its own beside style.css, whose tokens it uses, so both modes come free. */
+
+.find { max-width: 720px; margin: 0 auto; }
+
+.find-field {
+  position: sticky;
+  top: calc(8px + env(safe-area-inset-top));
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  margin-bottom: 12px;
+  padding: 0 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  /* What scrolls under it stays out of sight above it too. */
+  box-shadow: 0 0 0 6px var(--bg), 0 -14px 0 6px var(--bg);
+}
+
+.find-field:focus-within { outline: 2px solid var(--outline); }
+
+.find-lens { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+
+.find-box { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; font-size: 17px; font-weight: 500; appearance: none; }
+
+.find-box:focus-visible { outline: none; }
+
+.find-box::-webkit-search-cancel-button { appearance: none; }
+
+.find-list { display: grid; gap: 12px; }
+
+.find-group { display: grid; gap: 2px; margin: 0; padding: 12px 8px 8px; }
+
+.find-head { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 8px 4px; }
+
+.find-head h2 { font-size: 15px; font-weight: 700; }
+
+.find-head .find-tile { width: 22px; height: 22px; border-radius: 6px; }
+
+.find-count { color: var(--muted); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  text-align: left;
+  scroll-margin: 76px 0 12px;
+}
+
+.find-row.off { opacity: 0.5; }
+
+/* The picked row is the keyboard's: a touch screen has nothing to move it with. */
+@media (hover: hover) {
+  .find-row[aria-selected="true"] { background: var(--surface-2); }
+  .find-row:not(.off):hover { background: var(--surface-2); }
+}
+
+.find-row .find-tile { width: 28px; height: 28px; border-radius: 8px; }
+
+.find-tile { flex: none; margin: 0; }
+
+.find-text { flex: 1; min-width: 0; display: grid; }
+
+.find-title, .find-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.find-title b { font-weight: 800; }
+
+.find-sub { color: var(--muted); font-size: 13px; }
+
+.find-figure { flex: none; max-width: 45%; overflow: hidden; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.find-group > .find-row:first-child { margin-top: -4px; }
+
+.find-row .find-lens { width: 18px; height: 18px; }
+
+.find-more { min-height: 36px; color: var(--muted); font-size: 13px; font-weight: 700; }
+
+.find-none { margin: 24px 0; color: var(--muted); text-align: center; }
+
+@media (min-width: 640px) {
+  dialog.find-sheet { width: 420px; }
+}
+
+.find-sheet h2 { overflow-wrap: anywhere; }
+
+.find-amount { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.find-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
+
+.find-fact span { flex: none; color: var(--muted); font-size: 13px; }
+
+.find-fact b { min-width: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }

@@ -63,7 +63,7 @@ class Habits(Folder):
         self.assertEqual(doc["today"], "2026-03-10")
         gym, water, read = doc["habits"]
         self.assertEqual((gym["kind"], gym["question"], gym["today"]), ("yesno", "Did you go?", {"done": False, "mark": "skip"}))
-        self.assertEqual(gym["streak"], 2)  # a skip neither breaks the run nor adds to it
+        self.assertEqual(gym["streak"], 3)  # a skip is a day of the run, today's too, as xrnloop counts it
         self.assertEqual(water["kind"], "measurable")
         self.assertEqual(water["target"], {"value": 8, "unit": "glasses", "atMost": False})
         self.assertEqual(water["today"], {"done": False, "amount": 5.0})
@@ -85,7 +85,7 @@ class Habits(Folder):
 
     def test_entries_for_one_habit_and_its_notes(self):
         import sqlite3
-        db = sqlite3.connect(os.path.join(self.home, "xrnloops-sync", "data", "users", USER, "loop.sqlite"))
+        db = sqlite3.connect(os.path.join(self.home, "xrnloop-sync", "data", "users", USER, "loop.sqlite"))
         db.execute("UPDATE entries SET notes = 'legs' WHERE habit = 'gym' AND date = '2026-03-09'")
         db.commit()
         db.close()
@@ -102,6 +102,18 @@ class Habits(Folder):
         for bad in ({"from": "2026-3-1"}, {"from": "2026-02-30"}, {"from": "2026-03-10", "to": "2026-03-01"}):
             with self.assertRaises(api.BadRequest, msg=bad):
                 get("/api/v1/habits/entries", self.src(), **bad)
+
+    def test_a_day_no_clock_reaches_is_a_bad_request_on_every_range(self):
+        # A day at the calendar's ends passed the pattern, and then the endpoint raised: year 1 has
+        # no timestamp here, the day after 9999-12-31 isn't a date, and a repeat worked out up to a
+        # far year ran on for every day between. The connection closed with no answer and a
+        # traceback in the log, which the Logs page counts as an error.
+        log = HubLog(self.home)
+        self.addCleanup(lambda: log.db(USER).close())
+        for path in [p for p, (_, _, params) in api.ROUTES.items() if "from" in params]:
+            for bad in ({"from": "0001-01-01"}, {"to": "9999-12-31"}, {"from": "2500-01-01", "to": "2500-01-02"}):
+                with self.subTest(path=path, ask=bad), self.assertRaises(api.BadRequest):
+                    get(path, self.src(), log, **bad)
 
 
 class Calendar(Folder):
@@ -181,6 +193,51 @@ class Money(Folder):
         self.assertEqual(doc["recurring"][0]["starts"], "2026-01-05")
         self.assertEqual(doc["savings"][0]["savedCents"], 2500)
 
+    def test_a_balance_correction_holds_the_balance_from_then_on(self):
+        # The wallet's Snapshot.balance(): once corrected, the latest correction and only what came
+        # after it. Everyday reads 500.00 from 3 Mar 12:00, so the salary (1 Mar), the rent (5 Jan)
+        # and the deposit (2 Mar) before it no longer count; the transfer after it (9 Mar) still does.
+        self.wallet(adjustments=[
+            {"id": 1, "accountId": 1, "atMillis": ms(2026, 2, 1, 12), "beforeCents": 8000, "afterCents": 9000},
+            {"id": 2, "accountId": 1, "atMillis": ms(2026, 3, 3, 12), "beforeCents": 60500, "afterCents": 50000},
+            {"id": 3, "accountId": 2, "atMillis": ms(2026, 3, 9, 8), "beforeCents": -550, "afterCents": -1000},
+        ])
+        by = {a["name"]: a for a in get("/api/v1/money", self.src())["accounts"]}
+        self.assertEqual(by["Everyday"]["balanceCents"], 50000 - 10300)
+        # A bill at the very moment of the correction was already in it.
+        self.assertEqual(by["Card"]["balanceCents"], -1000)
+        self.assertEqual(by["Dong"]["balanceCents"], 170000000)
+
+    def test_a_deposit_after_a_correction_still_counts(self):
+        self.wallet(adjustments=[{"id": 1, "accountId": 1, "atMillis": ms(2026, 3, 1, 12), "beforeCents": 1, "afterCents": 80000}],
+                    deposits=[{"id": 1, "planId": 1, "amountCents": 2500, "atMillis": ms(2026, 3, 2)},
+                              {"id": 2, "planId": 1, "amountCents": 700, "atMillis": ms(2026, 2, 2)}])
+        by = {a["name"]: a for a in get("/api/v1/money", self.src())["accounts"]}
+        self.assertEqual(by["Everyday"]["balanceCents"], 80000 - 10300 + 2500)
+
+    def test_a_deposit_leaves_the_account_it_was_paid_from(self):
+        # xrnwal's Snapshot.depositsOutOf: a deposit made since deposits name the account they came
+        # out of (fromAccountId) takes its amount out of that account, at today's rate where the
+        # currencies differ; one from before took nothing out. The hub showed the paying account too
+        # high by every such deposit.
+        self.wallet(deposits=[
+            {"id": 1, "planId": 1, "amountCents": 2500, "atMillis": ms(2026, 3, 2), "fromAccountId": 2},
+            {"id": 2, "planId": 1, "amountCents": 1000, "atMillis": ms(2026, 3, 3), "fromAccountId": 3},
+            {"id": 3, "planId": 1, "amountCents": 700, "atMillis": ms(2026, 2, 2)},
+        ])
+        by = {a["name"]: a for a in get("/api/v1/money", self.src())["accounts"]}
+        self.assertEqual(by["Everyday"]["balanceCents"], 10000 + 50000 - 2000 - 10300 + 2500 + 1000 + 700)
+        self.assertEqual(by["Card"]["balanceCents"], -550 - 2500)
+        # 10.00 AUD at today's rate, 0.00006 AUD a dong.
+        self.assertEqual(by["Dong"]["balanceCents"], 170000000 - 16666667)
+
+    def test_a_deposit_out_of_an_account_after_its_correction_still_counts(self):
+        self.wallet(adjustments=[{"id": 1, "accountId": 2, "atMillis": ms(2026, 3, 2, 12), "beforeCents": 0, "afterCents": -1000}],
+                    deposits=[{"id": 1, "planId": 1, "amountCents": 2500, "atMillis": ms(2026, 3, 2), "fromAccountId": 2},
+                              {"id": 2, "planId": 1, "amountCents": 300, "atMillis": ms(2026, 3, 5), "fromAccountId": 2}])
+        by = {a["name"]: a for a in get("/api/v1/money", self.src())["accounts"]}
+        self.assertEqual(by["Card"]["balanceCents"], -1000 - 550 - 300)
+
     def test_the_wallets_lock_never_leaves(self):
         self.wallet()
         body = json.dumps([get("/api/v1/money", self.src()), get("/api/v1/money/transactions", self.src())])
@@ -238,6 +295,12 @@ class Inventory(Folder):
         self.assertNotIn("/xrnhome/photos/abc", json.dumps(items))
 
 
+
+    def test_a_re_buy_item_that_ran_out_is_on_the_shopping_list_as_in_the_app(self):
+        make_home(self.home, [{"id": "r", "name": "Rice", "recurring": True, "quantity": 0},
+                              {"id": "t", "name": "Tea", "recurring": True, "quantity": 5}])
+        items = get("/api/v1/inventory", self.src())["items"]
+        self.assertEqual([(i["name"], i["onShoppingList"]) for i in items], [("Rice", True), ("Tea", False)])
 class Songs(Folder):
     def setUp(self):
         super().setUp()
@@ -260,10 +323,10 @@ class Songs(Folder):
     def test_its_the_owners_alone(self):
         doc = get("/api/v1/songs", self.src(), owner=False)
         self.assertEqual((doc["songs"], doc["onHold"], doc["latestDay"]), ([], [], None))
-        self.assertEqual(get("/api/v1", self.src(), owner=False)["sources"]["songs"], {"from": "xrninsta", "songs": 0, "updated": None})
+        self.assertEqual(get("/api/v1", self.src(), owner=False)["sources"]["songs"], {"from": "xrnins", "songs": 0, "updated": None})
 
     def test_no_bot_is_an_empty_list(self):
-        os.remove(os.path.join(self.home, "xrninsta", "data", "xrninsta.sqlite"))
+        os.remove(os.path.join(self.home, "xrnins", "data", "xrnins.sqlite"))
         self.assertEqual(get("/api/v1/songs", self.src())["songs"], [])
 
 
@@ -274,12 +337,12 @@ class Blocks(Folder):
         day_start = ms(2026, 3, 10)
         make_rule(self.home, {
             "blocks": {
-                "b1": {"id": "b1", "name": "Social", "mode": "ALLOWANCE", "dailyAllowanceMs": 1800000,
+                "b1": {"id": "b1", "name": "Social", "mode": "ALLOWANCE", "dailyAllowanceMs": 1800000, "opensPerDay": 4,
                        "targetSites": ["example.com"], "targetPackages": ["com.example.feed"], "schedule": None},
                 "b2": {"id": "b2", "name": "Games", "mode": "HABIT", "targetDesktopApps": ["game"]},
             },
             "items": {"i1": {"id": "i1", "blockId": "b2", "text": "Go to the gym", "habitId": "gym", "order": 0}},
-            "allowance": {"b1": {"phone-1": {"ms": 600000, "dayStartWall": day_start}}},
+            "allowance": {"b1": {"phone-1": {"ms": 600000, "opens": 1, "dayStartWall": day_start}}},
             "settings": {"overridePhrase": "I really do need more minutes"},
         }, events=[
             {"t": "blocked", "at": ms(2026, 3, 9, 21), "d": "phone-1", "name": "Feed", "target": "com.example.feed"},
@@ -291,6 +354,7 @@ class Blocks(Folder):
         doc = get("/api/v1/blocks", self.src())
         games, social = doc["blocks"]
         self.assertEqual((social["state"], social["usedMs"], social["limitMs"]), ("open", 600000, 1800000))
+        self.assertEqual((social["opens"], social["opensLimit"], games["opensLimit"]), (1, 4, None))
         self.assertEqual((social["sites"], social["apps"]), (["example.com"], ["com.example.feed"]))
         self.assertEqual(games["needs"], [{"text": "Go to the gym", "habit": "gym", "done": True, "habitName": "Gym"}])
         self.assertEqual(games["desktopApps"], ["game"])
@@ -307,6 +371,74 @@ class Blocks(Folder):
         unlock = doc["events"][1]
         self.assertEqual((unlock["block"], unlock["device"], unlock["ms"]), ("Games", "laptop-1", 3600000))
         self.assertEqual(unlock["start"], datetime(2026, 3, 10, 7).astimezone().isoformat())
+
+
+class ScreenTime(Folder):
+    def setUp(self):
+        super().setUp()
+        support.write_json(os.path.join(self.home, "xrnrule-sync", "data", "users", USER, "usage.json"), {
+            "days": {
+                "laptop": {
+                    "2026-03-10": {"apps": {"zen": 5400000, "steam": 1800000, "odd": "3", "bad": -1},
+                                   "sites": {"example.org": 2400000, "news.example.com": 600000}},
+                    "2026-03-09": {"apps": {"zen": 600000}, "sites": {}},
+                    "2026-02-01": {"apps": {"zen": 999}, "sites": {}},  # before the week
+                    "not-a-day": {"apps": {"zen": 1}},
+                },
+                "laptop-2": {"2026-03-10": {"apps": {"org.example.Editor": 60000}, "sites": {}}},
+                # The phone sends its packages, its sites and the names it shows (xrnrule's UsageUpload).
+                "phone": {
+                    "2026-03-10": {"apps": {"com.example.reader": 3600000, "com.example.chat": 300000},
+                                   "sites": {"example.org": 600000}},
+                    "2026-03-09": {"apps": {"com.example.reader": 60000}, "sites": {}},
+                },
+            },
+            "names": {"zen": "Zen Browser", "steam": "Steam", "com.example.reader": "Reader"},
+        })
+
+    @staticmethod
+    def row(doc, day, device):
+        return next(d for d in doc["days"] if (d["day"], d["device"]) == (day, device))
+
+    def test_each_day_on_each_device_with_its_apps_and_sites_most_first(self):
+        doc = get("/api/v1/screen-time", self.src())
+        self.assertEqual((doc["from"], doc["to"]), ("2026-03-04", "2026-03-10"))
+        self.assertEqual([(d["day"], d["device"]) for d in doc["days"]],
+                         [("2026-03-09", "laptop"), ("2026-03-09", "phone"),
+                          ("2026-03-10", "laptop"), ("2026-03-10", "laptop-2"), ("2026-03-10", "phone")])
+        today = self.row(doc, "2026-03-10", "laptop")
+        self.assertEqual(today["totalMs"], 7200000)  # the apps': the sites are part of the browser's
+        self.assertEqual(today["apps"], [{"id": "zen", "name": "Zen Browser", "ms": 5400000},
+                                         {"id": "steam", "name": "Steam", "ms": 1800000}])
+        self.assertEqual(today["sites"], [{"host": "example.org", "ms": 2400000}, {"host": "news.example.com", "ms": 600000}])
+        self.assertEqual(self.row(doc, "2026-03-10", "laptop-2")["apps"][0]["name"], "org.example.Editor")  # no name given: its id
+
+    def test_the_phones_days_come_beside_the_laptops_each_its_own(self):
+        doc = get("/api/v1/screen-time", self.src())
+        phone = self.row(doc, "2026-03-10", "phone")
+        self.assertEqual(phone["totalMs"], 3900000)  # its own apps' alone, not the laptop's too
+        self.assertEqual(phone["apps"], [{"id": "com.example.reader", "name": "Reader", "ms": 3600000},
+                                         {"id": "com.example.chat", "name": "com.example.chat", "ms": 300000}])
+        self.assertEqual(phone["sites"], [{"host": "example.org", "ms": 600000}])
+        self.assertEqual(self.row(doc, "2026-03-10", "laptop")["sites"][0], {"host": "example.org", "ms": 2400000})
+        only = get("/api/v1/screen-time", self.src(), device="phone")
+        self.assertEqual([(d["day"], d["device"], d["totalMs"]) for d in only["days"]],
+                         [("2026-03-09", "phone", 60000), ("2026-03-10", "phone", 3900000)])
+
+    def test_a_range_and_one_device(self):
+        doc = get("/api/v1/screen-time", self.src(), **{"from": "2026-02-01", "to": "2026-02-28", "device": "laptop"})
+        self.assertEqual([(d["day"], d["totalMs"]) for d in doc["days"]], [("2026-02-01", 999)])
+        self.assertEqual(get("/api/v1/screen-time", self.src(), device="tablet")["days"], [])
+        with self.assertRaises(api.BadRequest):
+            get("/api/v1/screen-time", self.src(), **{"from": "last week"})
+
+    def test_none_kept_is_no_days(self):
+        os.remove(os.path.join(self.home, "xrnrule-sync", "data", "users", USER, "usage.json"))
+        self.assertEqual(get("/api/v1/screen-time", self.src())["days"], [])
+        self.assertEqual(get("/api/v1", self.src())["sources"]["screenTime"], {"from": "xrnrule", "devices": [], "updated": None})
+
+    def test_the_index_names_the_devices_that_count(self):
+        self.assertEqual(get("/api/v1", self.src())["sources"]["screenTime"]["devices"], ["laptop", "laptop-2", "phone"])
 
 
 class Index(Folder):
@@ -419,6 +551,15 @@ class Health(Folder):
         self.assertEqual((doc["distance"], doc["activeEnergy"]), (3200, 210))
         self.assertEqual((doc["held"]["distance"], doc["held"]["activeEnergy"]), (2, 1))
 
+    def test_the_phones_steps_count_in_the_hours_the_watch_was_off(self):
+        health.write(self.log, USER, {"source": "phone", "upsert": [
+            {"id": "p1", "kind": "steps", "start": ms(2026, 3, 10, 12), "end": ms(2026, 3, 10, 13), "value": 2000}]})
+        self.assertEqual(get("/api/v1/health", self.src(), self.log)["steps"], 6321)  # was the watch's 4,321
+        day = get("/api/v1/health/days", self.src(), self.log, **{"from": "2026-03-10", "to": "2026-03-10"})["days"][0]
+        self.assertEqual(day["steps"], 6321)
+        self.assertEqual(get("/api/v1/health/steps", self.src(), self.log)["buckets"],
+                         [[ms(2026, 3, 10, 9), 4321], [ms(2026, 3, 10, 12), 2000]])
+
     def test_days_default_to_the_last_30_and_stop_at_400(self):
         doc = get("/api/v1/health/days", self.src(), self.log)
         self.assertEqual((doc["from"], doc["to"], len(doc["days"])), ("2026-02-09", "2026-03-10", 30))
@@ -472,7 +613,7 @@ class Health(Folder):
         doc = get("/api/v1/health/weight", self.src(), self.log)
         self.assertEqual(doc["from"], "2025-03-11")
         self.assertEqual(doc["weighings"], [{"at": datetime(2026, 3, 10, 7).astimezone().isoformat(), "kg": 72.35,
-                                             "impedance": 512, "source": "xrnfit-scale"}])
+                                             "impedance": 512, "source": "xrnfit-scale", "id": "w1"}])
         doc = get("/api/v1/health/weight", self.src(), self.log, **{"from": "2000-01-01"})
         self.assertEqual([w["source"] for w in doc["weighings"]], ["import-renpho", "xrnfit-scale"])
         self.assertNotIn("impedance", doc["weighings"][0])
@@ -544,6 +685,45 @@ class Tokens(unittest.TestCase):
         self.assertIsNone(self.store.user_for(f"Bearer {token}"))
         self.assertFalse(self.store.revoke(USER, token_id))
 
+    def test_a_token_with_paths_reads_those_and_nothing_else(self):
+        # Every token read all of /api/v1 (money, calendar, health, screen time), the auto-ticks'
+        # one too, which needs four of its answers.
+        token = self.store.add(USER, "auto ticks", paths=["/api/v1/health/weight", "/api/v1/calendar"])
+        bearer = f"Bearer {token}"
+        self.assertEqual(self.store.check(bearer, "/api/v1/health/weight"), (USER, False))
+        self.assertEqual(self.store.check(bearer, "/api/v1/calendar/"), (USER, False))
+        for elsewhere in ("/api/v1", "/api/v1/money", "/api/v1/health", "/api/v1/health/weightless", "/api/v1/calendars"):
+            self.assertEqual(self.store.check(bearer, elsewhere), (None, True), elsewhere)
+        self.assertIsNone(self.store.user_for(bearer, "/api/v1/money"))
+        everything = self.store.add(USER, "laptop")
+        self.assertEqual(self.store.check(f"Bearer {everything}", "/api/v1/money"), (USER, False))
+        self.assertEqual(self.store.check("Bearer xrnhub_00000000_" + "A" * 43, "/api/v1"), (None, False))
+
+    def test_a_path_is_a_part_of_the_api_or_it_is_refused(self):
+        self.assertEqual(tokens.clean_paths(["health/weight", "/api/v1/calendar", "money"], api.ROUTES),
+                         ["/api/v1/health/weight", "/api/v1/calendar", "/api/v1/money"])
+        for bad in (["health/wieght"], ["/api/today"], ["../server"], [""], ["health/weight?from=x"]):
+            with self.assertRaises(ValueError, msg=bad):
+                tokens.clean_paths(bad, api.ROUTES)
+
+    def test_when_a_token_was_last_used_is_written_now_and_then(self):
+        clock = [1_800_000_000.0]
+        store = tokens.Tokens(self.data, lambda: self.names, clock=lambda: clock[0])
+        token = store.add(USER, "scripts")
+        token_id = token_parts(token)[0]
+        self.assertEqual(store.last_used(USER), {})
+        store.check(f"Bearer {token}", "/api/v1")
+        self.assertEqual(store.last_used(USER), {token_id: 1_800_000_000})
+        clock[0] += 300
+        store.check(f"Bearer {token}", "/api/v1")
+        self.assertEqual(store.last_used(USER), {token_id: 1_800_000_000}, "not written on every request")
+        clock[0] += 301
+        store.check(f"Bearer {token}", "/api/v1")
+        self.assertEqual(store.last_used(USER), {token_id: 1_800_000_601})
+        self.assertEqual(os.stat(store.seen_path(USER)).st_mode & 0o777, 0o600)
+        store.check(f"Bearer {token[:-1]}{'A' if token[-1] != 'A' else 'B'}", "/api/v1")  # a wrong one isn't a use
+        self.assertEqual(store.last_used(USER), {token_id: 1_800_000_601})
+
     def test_names_are_checked(self):
         for bad in ("", "x" * 61, "line\nbreak"):
             with self.assertRaises(ValueError):
@@ -569,6 +749,28 @@ class Tokens(unittest.TestCase):
         self.assertIsNone(self.store.user_for(f"Bearer {token}"))
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             tokens.cli(["add", "x", "--user", "nobody", *args])
+
+    def test_the_command_line_limits_paths_and_lists_last_use(self):
+        users = os.path.join(self.data, "users.htpasswd")
+        with open(users, "w") as f:
+            f.write(f"{USER}:x\n")
+        args = ["--data", self.data, "--users", users]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            tokens.cli(["add", "auto ticks", "--paths", "health/weight,calendar,money/transactions,inventory", *args])
+        token = out.getvalue().strip()
+        self.assertEqual(self.store.check(f"Bearer {token}", "/api/v1/inventory"), (USER, False))
+        self.assertEqual(self.store.check(f"Bearer {token}", "/api/v1/money"), (None, True))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tokens.cli(["list", *args])
+        listed = out.getvalue()
+        self.assertIn("used", listed)
+        self.assertIn("/api/v1/health/weight /api/v1/calendar /api/v1/money/transactions /api/v1/inventory", listed)
+        self.assertNotIn("never", listed)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tokens.cli(["add", "typo", "--paths", "health/wieght", *args])
+        self.assertEqual(len(self.store.read(USER)), 1)
 
 
 class OverHttp(unittest.TestCase):
@@ -638,6 +840,14 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/health", bearer, heavier)[0], 401)
         self.assertEqual(self.call("GET", "/api/v1/health", bearer)[0], 200)
         self.assertEqual(self.call("POST", "/api/session", bearer)[0], 401)
+
+    def test_a_token_outside_its_paths_is_refused_and_guessed_nothing(self):
+        limited = self.hub.tokens.add(USER, "auto ticks", paths=["/api/v1/health/weight"])
+        self.assertEqual(self.call("GET", "/xrnhub/api/v1/health/weight", f"Bearer {limited}")[0], 200)
+        for _ in range(login.FAIL_LIMIT + 2):
+            status, out = self.call("GET", "/api/v1/money", f"Bearer {limited}")
+            self.assertEqual((status, out), (403, b"this token doesn't reach that"))
+        self.assertEqual(self.call("GET", "/api/v1/habits", self.basic())[0], 200, "not locked out")
 
     def test_no_login_or_a_wrong_token_is_refused_and_counted(self):
         self.assertEqual(self.call("GET", "/api/v1")[0], 401)

@@ -74,6 +74,16 @@ class Scan(unittest.TestCase):
         for value in PLANTED.values():
             self.assertNotIn(value.lower(), done.stdout.lower())
 
+    def test_a_short_value_is_not_found_inside_kotlins_null_but_is_anywhere_else(self):
+        null = "Json" + "Null"
+        write(self.deny, "nnul\n")  # four letters, as an account name can be
+        os.chmod(self.deny, 0o600)
+        write(os.path.join(self.tree, "A.kt"), f"import kotlinx.serialization.json.{null}\nval a = {null}\n")
+        self.assertEqual(self.scan().returncode, 0)
+        for n, text in enumerate(("/srv/nnul", "x" + null, null + "able", null.lower(), "nnul@host")):
+            write(os.path.join(self.tree, f"b{n}.txt"), text + "\n")
+            self.assertIn(f"b{n}.txt:1: deny list line 1", self.scan().stdout, text)
+
     def test_a_deny_list_others_can_read_is_refused(self):
         os.chmod(self.deny, 0o644)
         done = self.scan()

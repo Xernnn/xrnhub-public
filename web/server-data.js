@@ -3,10 +3,22 @@
 import {
   SERVICE_ORDER, bar, chartCard, colorOf, dataRows, dayLabels, keyItem, lineChart, serviceSeries, stackChart,
 } from "./charts.js";
-import { card, fill, getJson, h } from "./dom.js";
+import { api, card, fill, getJson, h, toast } from "./dom.js";
 import { bytes, count, duration, fillTiles, moment, serviceLabel, serviceName, tile } from "./serverkit.js";
 
-const BACKUP_OK_S = 3 * 86400;
+const BACKUP_OK_S = 3 * 86400; // the monitor's own limit (watcher.BACKUP_STALE_S)
+const BACKUP_DAY_S = 86400; // the laptop backs up hourly: a day without one is worth seeing
+
+/** A backup copy's tone: red with none or past the monitor's limit, amber after a day. */
+export const backupTone = (age) => (age == null || age > BACKUP_OK_S ? "bad" : age > BACKUP_DAY_S ? "warn" : "");
+
+/** Each database with its own copy's age, oldest first: one that stopped heads the list. */
+export function backupRows(doc) {
+  const users = new Set((doc.backups ?? []).map((b) => b.user).filter(Boolean));
+  return (doc.backups ?? [])
+    .map((b) => ({ ...b, age: b.at ? doc.at - b.at : null, who: users.size > 1 ? b.user : null }))
+    .sort((a, b) => (b.age ?? Infinity) - (a.age ?? Infinity));
+}
 // What the server keeps besides the apps' data, in greys after the apps' colours.
 const OTHERS = [["extra", "App files", "var(--outline)"], ["logs", "Logs", "var(--faint)"], ["monitorBytes", "Monitor", "var(--muted)"]];
 
@@ -22,10 +34,44 @@ const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${bytes(Math.abs(n))}`
 /** A figure with a thin bar under it: its share of the column's largest. */
 const figureBar = (text, share, color) => h("span", { class: "fig-bar" }, h("span", null, text), bar(share, color));
 
+/** The health export's address: the whole history, or the days given (either may be left out). */
+export function exportPath(format, from, to) {
+  const query = new URLSearchParams({ format });
+  if (from) query.set("from", from);
+  if (to) query.set("to", to);
+  return `api/server/health-export?${query}`;
+}
+
+/** The health history as a file: fetched with the page's sign-in, then handed to the browser to
+ * save. A plain link would go without the X-Xrn-Client header and meet the password box. */
+function healthExport() {
+  const from = h("input", { type: "date", "aria-label": "From", min: "1900-01-01", max: "2100-12-31" });
+  const to = h("input", { type: "date", "aria-label": "To", min: "1900-01-01", max: "2100-12-31" });
+  async function save(format, button) {
+    button.disabled = true;
+    try {
+      const res = await api(exportPath(format, from.value, to.value));
+      const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? `health.${format}`;
+      const link = h("a", { href: URL.createObjectURL(await res.blob()), download: name });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  const button = (format, label) => h("button", { type: "button", class: "quiet", onclick: (e) => save(format, e.currentTarget) }, label);
+  return h("div", { class: "log-filters health-export" }, from, h("span", { class: "muted" }, "–"), to, button("csv", "CSV"), button("json", "JSON"));
+}
+
 export function dataPage(box) {
   const hero = h("div", { class: "hero" });
   const tiles = h("div", { class: "live-tiles" });
   const apps = h("div");
+  const backups = h("div");
   const fed = stackChart({ label: "Records that came in each day", format: (v) => Math.round(v).toLocaleString() });
   const writes = stackChart({ label: "Changes saved each day", format: (v) => Math.round(v).toLocaleString() });
   const network = stackChart({ label: "Bytes through the network each day", format: bytes });
@@ -33,9 +79,11 @@ export function dataPage(box) {
   const processes = h("div");
   fill(box, hero, tiles,
     card("What each app holds", null, apps),
+    card("Backups", null, backups),
     h("div", { class: "grid2" }, chartCard("Came in, per day", fed), chartCard("Saved, per day", writes)),
     h("div", { class: "grid2" }, chartCard("Network, per day", network), chartCard("Size over time", growth)),
-    card("Since each service started", null, processes));
+    card("Since each service started", null, processes),
+    card("Health export", null, healthExport()));
 
   async function refresh() {
     const doc = await getJson("api/server/data");
@@ -62,16 +110,24 @@ export function dataPage(box) {
       h("div", { class: "share-key" }, parts.map((p) => keyItem(p, bytes(p.bytes)))));
 
     const { disk, network: net } = doc;
-    const backupAge = doc.backup ? doc.at - doc.backup : null;
+    const copies = backupRows(doc);
+    const oldest = copies[0];
     fillTiles(tiles,
       tile({ label: "Received", value: bytes(net?.in), sub: "since Tailscale started" }),
       tile({ label: "Sent", value: bytes(net?.out), sub: "since Tailscale started" }),
       tile({ label: "Disk free", value: bytes(disk?.free), sub: disk ? `of ${bytes(disk.total)}` : "" }),
       tile({ label: "Lasts", value: runwayWords(doc), sub: doc.runway?.perDay > 0 ? `at ${bytes(doc.runway.perDay)} a day` : "" }),
-      tile({
-        label: "Last backup", value: doc.backup ? `${duration(backupAge)} ago` : "None",
-        sub: doc.backup ? moment(doc.backup) : "", tone: !doc.backup || backupAge > BACKUP_OK_S ? "bad" : "",
-      }));
+      oldest
+        ? tile({
+          label: "Oldest backup", value: oldest.age == null ? "None" : `${duration(oldest.age)} ago`,
+          sub: serviceName(oldest.name), tone: backupTone(oldest.age),
+        })
+        : tile({ label: "Last backup", value: "None", sub: "", tone: "bad" }));
+    fill(backups, dataRows([
+      { label: "Database", width: "minmax(0, 1fr)", cell: (b) => h("span", { class: "name" }, serviceLabel(b.name), b.who && h("span", { class: "muted" }, ` ${b.who}`)) },
+      { label: "Copied", width: "minmax(0, 120px)", end: true, cell: (b) => h("b", { class: backupTone(b.age) || null }, b.age == null ? "None" : `${duration(b.age)} ago`) },
+      { label: "At", width: "minmax(0, 150px)", narrow: null, end: true, cell: (b) => h("span", { class: "muted" }, b.at ? moment(b.at) : "–") },
+    ], copies, "None"));
 
     const top = Math.max(1, ...doc.apps.map((a) => a.bytes));
     fill(apps, dataRows([

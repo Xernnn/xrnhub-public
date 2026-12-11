@@ -1,8 +1,10 @@
 // The Server page: the home server, watched. This file is the shell and the Overview; each other
-// section has a file of its own. While a live section is open the page asks every few seconds, and
-// the phone only samples that quickly because it's being asked.
+// section has a file of its own. While a live section is open and someone is at it (the window has
+// the focus, and there was input in the last few minutes) the page asks every few seconds, and the
+// phone only samples that quickly because it's being asked. Left open otherwise, it asks once a
+// minute and says so (`live=0`), so the phone stays at its minute's pace.
 
-import { SERVICE_ORDER, bucketLabels, chartCard, gauge, lineChart, marks, serviceSeries, signal, spark, stackChart } from "./charts.js";
+import { SERVICE_ORDER, bucketLabels, chartCard, gauge, lineChart, marks, serviceSeries, setServiceNames, signal, spark, stackChart } from "./charts.js";
 import { SignedOut, fill, getJson, h } from "./dom.js";
 import { dataPage } from "./server-data.js";
 import { logsPage } from "./server-logs.js";
@@ -15,10 +17,12 @@ import {
 } from "./serverkit.js";
 
 const POLL_MS = 3000;
+const SLOW_POLL_MS = 60000;
+const IDLE_MS = 10 * 60000; // no input for this long: the page has been left open, not watched
 const REFRESH_MS = 60000;
 const LIVE_WINDOW_MS = 10 * 60000;
 const LIVE_GAP_MS = 150000; // points may be a minute apart until someone's watching
-const STALE_MS = 150000;
+const STALE_MS = 300000; // as the server's quietAfterS, for an answer from before it said
 const RING_SIZE = 240;
 const STRIP_DAYS = 30;
 const SECTIONS = [
@@ -39,6 +43,23 @@ const HISTORY = {
 
 const shared = { now: null, ring: [], misses: 0, range: "live" };
 let session = null;
+let names = null; // asking the server which services there are, once a page load
+let lastInput = Date.now();
+let lastPoll = 0;
+
+for (const kind of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) {
+  addEventListener(kind, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+}
+addEventListener("focus", () => {
+  lastInput = Date.now();
+  poll(true);
+});
+
+/** Whether someone is at the page: a window on another workspace, or one nobody has touched in a
+ * while, is still "visible", and kept the phone sampling every 3 s all day (22,812 polls in one). */
+function watched() {
+  return document.hasFocus() && Date.now() - lastInput < IDLE_MS;
+}
 
 export function stopServer() {
   if (session) {
@@ -49,12 +70,15 @@ export function stopServer() {
   session = null;
 }
 
-async function poll() {
+async function poll(now = false) {
   const mine = session;
   if (!mine?.page.live || document.visibilityState !== "visible") return;
+  const fast = watched();
+  if (!fast && !now && Date.now() - lastPoll < SLOW_POLL_MS - POLL_MS / 2) return;
+  lastPoll = Date.now();
   const since = shared.ring.at(-1)?.at ?? 0;
   try {
-    const doc = await getJson(`api/server/now?since=${since}${mine.page.feed ? "&feed=1" : ""}`);
+    const doc = await getJson(`api/server/now?since=${since}${mine.page.feed ? "&feed=1" : ""}${fast ? "" : "&live=0"}`);
     if (mine !== session) return;
     shared.now = doc;
     shared.misses = 0;
@@ -77,9 +101,14 @@ export async function showServer(view) {
   const known = SECTIONS.some(([id]) => id === section);
   const route = `${known ? section : "overview"}/${detail ?? ""}`;
   if (session?.route === route && view.contains(session.box)) {
-    await poll();
+    await poll(true);
     return;
   }
+  names ??= getJson("api/server/names").then(setServiceNames).catch((e) => {
+    names = null;
+    throw e;
+  });
+  await names;
   stopServer();
   const box = h("div", { class: "server-body" });
   fill(view, h("nav", { class: "subnav", "aria-label": "Server sections" }, SECTIONS.map(([id, label]) =>
@@ -92,7 +121,7 @@ export async function showServer(view) {
             : logsPage(box, shared, detail);
   session = { route, box, page };
   centreSection(view.querySelector(".subnav"));
-  await Promise.all([poll(), page.refresh?.()]);
+  await Promise.all([poll(true), page.refresh?.()]);
   if (session?.box !== box) return;
   session.pollTimer = setInterval(poll, POLL_MS);
   session.refreshTimer = setInterval(refresh, REFRESH_MS);
@@ -114,10 +143,30 @@ function alerts(doc) {
   if (shared.misses >= 2) return [h("div", { class: "alert", role: "status" }, "Can't reach the phone")];
   const chips = problems.map((p) => h("div", { class: "alert", role: "status" }, serviceLogo(p.target), problemWords(p),
     h("span", null, [p.detail, sinceNow(p.started)].filter(Boolean).join(" · "))));
-  if (!chips.length && doc?.at && Date.now() - doc.at > STALE_MS) {
+  if (!chips.length && doc?.at && (doc.quiet ?? Date.now() - doc.at > STALE_MS)) {
     chips.push(h("div", { class: "alert warn", role: "status" }, "Monitor quiet", h("span", null, sinceNow(doc.at / 1000))));
   }
   return chips;
+}
+
+// The laptop's privacy check (home-server's laptop-privacy-check), by the ids it sends.
+const LAPTOP_CHECKS = {
+  dns: "DNS", killswitch: "Kill switch", listening: "Listening", ufw: "Firewall", "ufw-rules": "Firewall rules",
+  autostart: "Autostart", "user-units": "User services", "zen-extensions": "Zen add-ons", "zen-userjs": "Zen user.js",
+  "secret-files": "Secret files", keyring: "Keyring", "ssh-key": "SSH key", coredumps: "Core dumps",
+  clipboard: "Clipboard", "screen-lock": "Screen lock", "nm-privacy": "Wi-Fi identity", avahi: "Avahi",
+  localsearch: "File index",
+};
+const checkLabel = (id) => LAPTOP_CHECKS[id] ?? id;
+
+/** What the laptop last said: each check that isn't as set, or that all are, and since when. */
+function laptopRows(card) {
+  const row = (tone, label, said) => h("div", { class: "laptop-check" }, h("i", { class: `dot ${tone}` }), h("b", null, label),
+    said ? h("span", null, said) : null);
+  const rows = card.drift.length ? card.drift.map((d) => row("late", checkLabel(d.check), d.said)) : [row("up", "As set")];
+  if (card.more) rows.push(row("late", `+${card.more}`));
+  if (card.skipped.length) rows.push(row("", "Skipped", card.skipped.map(checkLabel).join(", ")));
+  return rows;
 }
 
 /** The phone's days up, out of the last thirty: one mark a day. */
@@ -137,11 +186,16 @@ function overviewPage(box) {
   const network = lineChart({ label: "Network speed", format: perSecond });
   const requests = stackChart({ label: "Requests by service", format: (v) => Math.round(v).toLocaleString() });
   const services = h("div", { class: "service-chips" });
+  const laptopWhen = h("span", { class: "card-when" });
+  const laptopChecks = h("div", { class: "laptop-checks" });
+  const laptop = h("section", { class: "card", hidden: true },
+    h("div", { class: "card-head" }, h("h2", null, "Laptop"), laptopWhen), laptopChecks);
   fill(box, status, ranges, tiles,
     h("div", { class: "grid2" }, chartCard("Load", load), chartCard("Services' CPU", cpu)),
     h("div", { class: "grid2" }, chartCard("Memory", memory), chartCard("Temperature", heat)),
     h("div", { class: "grid2" }, chartCard("Network", network), chartCard("Requests", requests)),
-    h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", null, "Services")), services));
+    h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", null, "Services")), services),
+    laptop);
   let history = null;
 
   function seriesOf(key) {
@@ -238,6 +292,15 @@ function overviewPage(box) {
     fill(services, besideHub(rows, chips, fit));
   }
 
+  function drawLaptop(card) {
+    laptop.hidden = !card;
+    if (!card) return;
+    // Since the laptop began saying this; once it has gone quiet, when it was last heard.
+    fill(laptopWhen, card.stale ? `${sinceNow(card.at / 1000)} ago` : `Since ${moment((card.since ?? card.at) / 1000)}`);
+    laptopWhen.classList.toggle("late", !!card.stale);
+    fill(laptopChecks, laptopRows(card));
+  }
+
   function drawRanges() {
     fill(ranges, rangeRow(OVERVIEW_RANGES, shared.range, async (id) => {
       shared.range = id;
@@ -253,6 +316,7 @@ function overviewPage(box) {
       fill(status, alerts(doc));
       drawTiles(doc);
       drawServices(doc);
+      drawLaptop(doc.laptop);
       if (shared.range === "live") drawCharts();
     },
     onMiss() {

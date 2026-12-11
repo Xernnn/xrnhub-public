@@ -87,10 +87,3 @@ fun summed(doc: HistoryDoc, column: (TrafficSeries) -> List<Double?>): List<Doub
 
 /** What share of the way from low to high each cell of a day's habits sits, 0 for nothing logged. */
 fun levelOf(share: Double?): Int = if (share == null) 0 else 1 + minOf(3, floor(share * 4).toInt())
-
-/** The next round number above the busiest week. */
-fun niceHours(value: Double): Double {
-    if (value <= 0) return 10.0
-    val base = 10.0.pow(floor(log10(value)))
-    return (listOf(1.0, 2.0, 2.5, 5.0, 10.0).firstOrNull { value <= it * base } ?: 10.0) * base
-}

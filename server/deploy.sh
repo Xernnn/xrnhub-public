@@ -5,17 +5,40 @@
 # service's run script calls ~/.local/bin/sv-guard first, as every service's does, which the
 # home-server repo's phone/install-sv-guard puts on the phone.
 #
-#     server/deploy.sh [ssh-host]      (default: homeserver)
+#     server/deploy.sh [--force] [ssh-host]      (default: homeserver)
+#
+# What goes up is the working tree's server/ and web/, so it refuses uncommitted or untracked
+# changes to them and any branch but main (--force sends them anyway), and says which branch and
+# commit it is, as xrnins' deploy does.
 set -eu
 
+FORCE=
+if [ "${1:-}" = --force ]; then FORCE=1; shift; fi
 HOST=${1:-homeserver}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 
+if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+    branch=$(git -C "$REPO" rev-parse --abbrev-ref HEAD)
+    dirty=$(git -C "$REPO" status --porcelain -- server web)
+    if [ -z "$FORCE" ] && { [ -n "$dirty" ] || [ "$branch" != main ]; }; then
+        if [ -n "$dirty" ]; then
+            echo "Uncommitted changes to what would go up, so nothing was changed:" >&2
+            echo "$dirty" >&2
+        fi
+        if [ "$branch" != main ]; then
+            echo "This checkout is on $branch, not main, so nothing was changed." >&2
+        fi
+        echo "Deploy main from the main checkout, or run with --force to send this anyway." >&2
+        exit 1
+    fi
+    echo "Deploying $branch at $(git -C "$REPO" rev-parse --short HEAD)${dirty:+, with uncommitted changes}"
+fi
+
 echo "Testing first..."
-if ! (cd "$REPO/tests" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps >/dev/null 2>&1); then
+if ! (cd "$REPO/tests" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_search >/dev/null 2>&1); then
     echo "The tests failed, so nothing was changed. Run them for details:" >&2
-    echo "    cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps" >&2
+    echo "    cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_search" >&2
     exit 1
 fi
 
@@ -28,8 +51,9 @@ tar czf - --exclude=__pycache__ -C "$HERE" xrnhub.py hublib -C "$REPO" web | ssh
     rm -rf hublib web
     tar xzf -
     chmod 755 xrnhub.py
-    # Termux Python finds no zone database; this gives calendars their zones.
-    pip install --quiet --disable-pip-version-check tzdata || echo "tzdata not installed: unusual time zones read as local"
+    # Termux Python finds no zone database; this gives calendars their zones, once.
+    python3 -c "import tzdata" 2>/dev/null ||
+        pip install --quiet --disable-pip-version-check tzdata || echo "tzdata not installed: unusual time zones read as local"
 '
 
 echo "Setting up the service..."

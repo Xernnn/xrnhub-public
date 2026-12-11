@@ -2,12 +2,18 @@
 // xrnhub as a desktop app: one window over every page the home server has, so none of them needs
 // a browser tab. The sidebar is this app's own page (shell/); each server page is the server's own,
 // loaded into a view beside it, and kept loaded once opened, so going back to it is instant and it
-// keeps what it was showing. The pages share one sign-in, kept between starts.
+// keeps what it was showing, until it has been in the background for half an hour: then it is
+// closed and loaded again where it was when it's next shown (pages.idleViews). The pages share one
+// sign-in: the window's device login when the keyring holds one (device.js), so the window keeps no
+// password, else the sync password, kept between starts.
 
-const { app, BrowserWindow, Menu, WebContentsView, ipcMain, nativeTheme, safeStorage, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, WebContentsView, dialog, ipcMain, nativeTheme, safeStorage, session, shell } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const device = require('./device')
+const installed = require('./installed')
+const mail = require('./mail')
 const pages = require('./pages')
 const themes = require('./theme')
 const { Logins } = require('./logins')
@@ -15,6 +21,9 @@ const { Store } = require('./store')
 
 const SHELL_PAGE = path.join(__dirname, 'shell', 'index.html')
 const PRELOAD = path.join(__dirname, 'preload.js')
+const HUB_PRELOAD = path.join(__dirname, 'hub-preload.js')
+// What the hub's own view has beside the others', with the mail helper installed: the one call to it.
+const HUB_EXTRA = { preload: HUB_PRELOAD, additionalArguments: ['--xrnhub-mail'] }
 const PARTITION = 'persist:hub'
 const CLIENT = 'xrnhub' // the X-Xrn-Client the hub's own page sends; a cookie counts only with it
 // Where the pages go before the sidebar has said (shell.css: the sidebar's width, the frame's gap).
@@ -25,6 +34,13 @@ const STATUS_IDLE_MS = 5 * 60_000
 const RENEW_WITHIN_S = 3 * 86400
 const REQUEST_TIMEOUT_MS = 15_000
 const SIGN_OUT_TIMEOUT_MS = 4_000 // signing out goes on without the server
+const IDLE_CHECK_MS = 5 * 60_000
+const HOLDS_WAIT_MS = 1_000 // a page that can't say whether it holds something unsaved holds nothing back
+const LAST_WORDS_MS = 4_000 // what the pages send as they close, before the window goes
+// The laptop apps' versions, for the hub's Apps page: a while after the start, so the pages load
+// first, then a few times a day while the window stays open (installed.js).
+const VERSIONS_FIRST_MS = 30_000
+const VERSIONS_EVERY_MS = 6 * 3600_000
 
 // Its own folder, not ~/.config/xrnhub, which holds the bar widget's netrc. The window test moves
 // it to a throwaway one; a packaged app never reads that.
@@ -57,9 +73,18 @@ let status = { reachable: null, signedIn: null, down: [], at: 0 }
 let theme = null // the frame's colours (theme.js)
 let sheet = null // where the pages go: the sidebar page's sheet, in window pixels
 let statusTimer = null
+let idleTimer = null
 let lastRenew = 0
-const views = new Map() // view name -> { view, failed }
+let versionsSent = null // the versions the hub last took since this start, as JSON
+let mailSearch = null // this laptop's mail, when the helper is installed
+const login = new device.DeviceLogin() // the device login, when the keyring holds one
+let deviceCheck = null // the hub being asked about it
+const views = new Map() // view name -> { view, failed, leftAt: when it last left the front, or null while there }
+const parked = new Map() // view name -> where its page was when it was closed for being idle
 const outside = new pages.OutsideGate()
+const writing = new Set() // the pages' requests on their way that write something
+const letGo = new WeakSet() // pages being closed, asked about already
+let closing = null // null, 'asking' (the pages, whether they hold something unsaved) or 'sure'
 const pageSignOut = new pages.PageSignOut()
 
 if (!app.requestSingleInstanceLock()) {
@@ -71,16 +96,17 @@ if (!app.requestSingleInstanceLock()) {
       win.show()
       win.focus()
     }
-    const asked = pages.pageFromArgs(argv)
+    const asked = askedFor(argv)
     if (asked && origin && pages.takesPage(panel)) {
       panel = null
-      show(asked)
+      show(asked.page, asked.url)
     }
   })
   app.whenReady().then(ready)
 }
 
 app.on('window-all-closed', () => app.quit())
+app.on('will-quit', () => mailSearch?.stop())
 app.on('before-quit', () => {
   hub?.cookies.flushStore().catch(() => {})
 })
@@ -88,6 +114,115 @@ app.on('before-quit', () => {
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', event => event.preventDefault())
 })
+
+/** The page a start asks for: `--open=` at an address, `--page=` where it was. */
+function askedFor(argv) {
+  const opened = pages.openFromArgs(argv, origin)
+  if (opened) return opened
+  const page = pages.pageFromArgs(argv)
+  return page && { page }
+}
+
+/** The mail helper, for the hub's Search page (mail.js). The window test names a stand-in, or none. */
+function mailHelper() {
+  if (!app.isPackaged && process.env.XRNHUB_DESKTOP_HELPER !== undefined) return process.env.XRNHUB_DESKTOP_HELPER || null
+  return mail.helperFile(os.homedir())
+}
+
+/** Hands an address to the desktop. The window test has them written down instead, and opens nothing. */
+function openOutside(url) {
+  if (!app.isPackaged && process.env.XRNHUB_DESKTOP_OUTSIDE) fs.appendFileSync(process.env.XRNHUB_DESKTOP_OUTSIDE, `${url}\n`)
+  else shell.openExternal(url).catch(() => {})
+}
+
+/**
+ * Asks whether to leave a page that holds something unsaved, and answers whether to. The window test
+ * names a file with the answer instead, and has what was asked written beside it.
+ */
+function leaves(name) {
+  const asked = pages.leaveQuestion(pages.PAGES.find(page => page.view === name).label)
+  if (!app.isPackaged && process.env.XRNHUB_DESKTOP_LEAVE) {
+    fs.appendFileSync(`${process.env.XRNHUB_DESKTOP_LEAVE}.asked`, `${asked.message}\n`)
+    return fs.readFileSync(process.env.XRNHUB_DESKTOP_LEAVE, 'utf8').trim() === 'leave'
+  }
+  return dialog.showMessageBoxSync(win, asked) === pages.LEAVE
+}
+
+/** Whether a page holds something it hasn't saved. One that failed, is loading or doesn't answer doesn't. */
+async function holds({ view, failed }) {
+  const contents = view.webContents
+  if (failed || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame() || !origin || !contents.getURL().startsWith(origin)) return false
+  const wait = new Promise(resolve => setTimeout(resolve, HOLDS_WAIT_MS, false))
+  return (await Promise.race([contents.executeJavaScript(pages.HOLDS).catch(() => false), wait])) === true
+}
+
+/** The pages that hold something unsaved, by view name. */
+async function holding() {
+  const asked = [...views]
+  const held = await Promise.all(asked.map(([, entry]) => holds(entry)))
+  return asked.filter((_entry, i) => held[i]).map(([name]) => name)
+}
+
+/** Shows each page that holds something unsaved and asks about it. Resolves to whether all may go. */
+async function mayLeaveAll() {
+  for (const name of await holding()) {
+    const page = pages.PAGES.find(p => p.view === name)
+    if (pages.takesPage(panel) && pages.pageById(active)?.view !== name) {
+      panel = null
+      show(page.id)
+    }
+    if (!leaves(name)) return false
+  }
+  return true
+}
+
+/**
+ * Closes a page as leaving it would, so it can send what it has left (its pagehide): a plain close()
+ * ends it at once, unheard. Resolves once it is gone; one that doesn't answer is ended.
+ */
+function closeView(view) {
+  const contents = view.webContents
+  win?.contentView.removeChildView(view)
+  if (contents.isDestroyed()) return Promise.resolve()
+  letGo.add(contents)
+  return new Promise(resolve => {
+    const late = setTimeout(() => contents.close(), HOLDS_WAIT_MS)
+    contents.once('destroyed', () => {
+      clearTimeout(late)
+      resolve()
+    })
+    contents.close({ waitForBeforeUnload: true })
+  })
+}
+
+/** Closes every page, and waits for what they send as they go. */
+async function leaveViews() {
+  await closeViews()
+  const until = Date.now() + LAST_WORDS_MS
+  // The last requests start as the pages end; the app hears of them a moment later.
+  do await new Promise(resolve => setTimeout(resolve, 50))
+  while (writing.size && Date.now() < until)
+}
+
+/**
+ * Closing the window closes its pages first, once those with something unsaved have been asked
+ * about: a view is otherwise gone with the app, without a question or its last request.
+ */
+async function closeWindow() {
+  if (closing) return
+  closing = 'asking'
+  try {
+    if (!(await mayLeaveAll())) {
+      closing = null
+      return
+    }
+    await leaveViews()
+  } catch (error) {
+    console.error(error) // whatever went wrong, the window can still be closed
+  }
+  closing = 'sure'
+  win?.close()
+}
 
 function keyring() {
   if (!app.isPackaged && process.env.XRNHUB_DESKTOP_KEYRING === 'memory') {
@@ -108,9 +243,21 @@ function keyring() {
   }
 }
 
+/** xrn-secret's RAM folder, where the keyring's device logins are copied at login. */
+function deviceFolder() {
+  if (!app.isPackaged && process.env.XRNHUB_DESKTOP_DEVICE !== undefined) return process.env.XRNHUB_DESKTOP_DEVICE || null
+  return process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'xrn-secret') : null
+}
+
+/** Reads the device login's file again; returns whether it changed (a new one, or none now). */
+function readDevice() {
+  return login.load(device.findToken(device.headerFiles(deviceFolder())), store.get('deviceId'))
+}
+
 async function ready() {
   store = new Store(app.getPath('userData'), keyring())
-  logins = new Logins(store)
+  // A password typed into a server's box isn't kept while the device login stands in for it.
+  logins = new Logins(store, group => !(group === 'sync' && login.usable()))
   hub = session.fromPartition(PARTITION)
   hub.setPermissionRequestHandler((_contents, permission, callback, details) => callback(!!origin && pages.allowedPermission(permission, details.requestingUrl, origin)))
   hub.setPermissionCheckHandler((_contents, permission, requestingOrigin) => !!origin && pages.allowedPermission(permission, requestingOrigin, origin))
@@ -121,34 +268,59 @@ async function ready() {
   session.defaultSession.setPermissionCheckHandler(() => false)
   // A page's own Sign out ends the session for every page: the app signs out with it, rather than
   // sign straight back in with the kept password at the next status check.
+  // The device login goes on each request to the window's pages, and comes off one sent elsewhere.
+  hub.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    const headers = origin ? login.prepare(details.id, details.url, origin, details.requestHeaders) : null
+    callback(headers ? { requestHeaders: headers } : {})
+  })
   hub.webRequest.onSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, details => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(details.method)) writing.add(details.id)
     if (origin && details.webContentsId) pageSignOut.sending(details.webContentsId, details.method, details.url, origin)
   })
   hub.webRequest.onCompleted({ urls: ['http://*/*', 'https://*/*'] }, details => {
-    if (!origin || !details.webContentsId) return
+    writing.delete(details.id)
+    if (!origin) return
+    const said = login.answered(details.id, details.url, origin, details.statusCode)
+    if (said) setImmediate(() => deviceFailed(said))
+    if (!details.webContentsId) return
     if (pageSignOut.heard(details.webContentsId, details.method, details.url, details.statusCode, origin)) setImmediate(() => signOut(false))
   })
+  hub.webRequest.onErrorOccurred({ urls: ['http://*/*', 'https://*/*'] }, details => {
+    writing.delete(details.id)
+    login.dropped(details.id)
+  })
   hub.on('will-download', (_event, item) => {
-    item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), item.getFilename()) })
+    // The window test has files saved in its own folder: the save dialog would open on the desktop.
+    if (!app.isPackaged && process.env.XRNHUB_DESKTOP_DOWNLOADS) item.setSavePath(path.join(process.env.XRNHUB_DESKTOP_DOWNLOADS, path.basename(item.getFilename())))
+    else item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), item.getFilename()) })
   })
   app.on('login', onLogin)
   loadTheme()
   watchTheme()
   registerIpc()
+  const helper = mailHelper()
+  mailSearch = helper && new mail.MailSearch(helper)
 
   const saved = pages.normaliseAddress(store.get('address') ?? '')
   origin = saved.origin ?? null
-  const asked = pages.pageFromArgs(process.argv)
-  active = asked ?? pages.currentId(store.get('page')) ?? 'server'
+  readDevice()
+  // Signed out with a device login at hand: setting up again is one press.
+  if (origin && login.token && store.get('device') === 'off') panel = 'setup'
+  const asked = askedFor(process.argv)
+  active = asked?.page ?? pages.currentId(store.get('page')) ?? 'server'
   createWindow()
-  if (!origin) {
+  if (!origin || panel === 'setup') {
     panel = 'setup'
     return layout()
   }
+  if (app.isPackaged) {
+    setTimeout(reportVersions, VERSIONS_FIRST_MS)
+    setInterval(reportVersions, VERSIONS_EVERY_MS)
+  }
   // Beside the first page, not before it: a server that doesn't answer would hold the window on its
   // loading dots until the sign-in timed out. Pages loaded before a renewal start again after it.
-  const renewing = renewSession()
-  show(active)
+  const renewing = signInPages()
+  show(active, asked?.url)
   startStatus()
   renewing.then(renewed => renewed && reloadViews()).catch(() => {})
 }
@@ -209,10 +381,17 @@ function createWindow() {
     webPreferences: { preload: PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
   })
   win.once('ready-to-show', () => win?.show())
+  win.on('close', event => {
+    if (closing === 'sure') return
+    event.preventDefault()
+    closeWindow()
+  })
   win.on('closed', () => {
     win = null
     clearInterval(statusTimer)
+    clearInterval(idleTimer)
   })
+  idleTimer = setInterval(closeIdle, IDLE_CHECK_MS)
   win.on('resize', layout)
   win.on('focus', () => {
     if (Date.now() - status.at > 15_000) pollStatus()
@@ -221,7 +400,7 @@ function createWindow() {
   // The sidebar is this app's own file and stays it; its links are buttons.
   contents.on('will-navigate', event => event.preventDefault())
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  contents.on('before-input-event', shortcut)
+  contents.on('before-input-event', (event, input) => shortcut(event, input, null))
   contents.on('did-finish-load', () => broadcast())
   win.loadFile(SHELL_PAGE).catch(() => {})
 }
@@ -238,12 +417,37 @@ function sheetBounds() {
 function layout() {
   if (!win) return
   const bounds = sheetBounds()
-  const front = origin && !panel ? pages.pageById(active)?.view : null
+  const front = frontView()
+  const now = Date.now()
   for (const [name, entry] of views) {
     entry.view.setBounds(bounds)
     entry.view.setVisible(name === front && !entry.failed)
+    if (name === front) entry.leftAt = null
+    else entry.leftAt ??= now
   }
   broadcast()
+}
+
+function frontView() {
+  return origin && !panel ? pages.pageById(active)?.view ?? null : null
+}
+
+/**
+ * Closes the pages left in the background a while, keeping where each was for when it comes back.
+ * One that holds something unsaved stays.
+ */
+async function closeIdle() {
+  if (!win) return
+  // The page asked for stays even under a panel: a password box may be answering for it.
+  for (const name of pages.idleViews(views, pages.pageById(active)?.view ?? null, Date.now())) {
+    const entry = views.get(name)
+    if (!entry || (await holds(entry)) || views.get(name) !== entry || entry.leftAt === null || !win) continue
+    const { view } = entry
+    const url = view.webContents.getURL()
+    if (url && origin && url.startsWith(origin)) parked.set(name, url)
+    views.delete(name)
+    closeView(view)
+  }
 }
 
 function snapshot() {
@@ -258,7 +462,8 @@ function snapshot() {
     problem: panel ? null : entry?.failed ?? null,
     status,
     keyring: store?.canKeep() ?? false,
-    pages: pages.PAGES.map(({ id, label, group, icon }) => ({ id, label, group, icon }))
+    device: login.token ? { id: login.id, state: login.state } : null,
+    pages: pages.PAGES.map(page => ({ id: page.id, label: page.label, group: page.group, icon: page.icon, key: pages.keyOf(page) }))
   }
 }
 
@@ -276,11 +481,11 @@ function viewFor(name) {
   let entry = views.get(name)
   if (entry) return entry
   const view = new WebContentsView({
-    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, safeDialogs: true, spellcheck: false }
+    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, safeDialogs: true, spellcheck: false, ...(name === 'hub' && mailSearch ? HUB_EXTRA : {}) }
   })
   view.setBackgroundColor(theme.sheet)
   view.setBorderRadius(SHEET_RADIUS)
-  entry = { view, failed: null }
+  entry = { view, failed: null, leftAt: Date.now() }
   views.set(name, entry)
   win.contentView.addChildView(view)
   guard(name, entry)
@@ -289,7 +494,7 @@ function viewFor(name) {
 
 /**
  * Keep each view on its own page. A link to another page shows that page instead (the hub's
- * Habits icon, xrnloops' link to Blocks); another site opens in the usual browser, at most one a
+ * Habits icon, xrnloop's link to Blocks); another site opens in the usual browser, at most one a
  * second, and never because the server redirected there.
  */
 function guard(name, entry) {
@@ -299,7 +504,7 @@ function guard(name, entry) {
     if (where.action === 'stay') return true
     event?.preventDefault()
     if (where.action === 'switch') show(where.page, where.url)
-    else if (where.action === 'outside' && !redirect && outside.allow(name)) shell.openExternal(where.url).catch(() => {})
+    else if (where.action === 'outside' && !redirect && outside.allow(name)) openOutside(where.url)
     return false
   }
   contents.setWindowOpenHandler(({ url }) => {
@@ -315,6 +520,11 @@ function guard(name, entry) {
   contents.on('will-frame-navigate', event => {
     if (event.isMainFrame) return
     if (!origin || pages.route(event.url, origin, name).action !== 'stay') event.preventDefault()
+  })
+  // A page with something unsaved is being loaded again, or left: without an answer here it would
+  // just stay, and Ctrl+R do nothing.
+  contents.on('will-prevent-unload', event => {
+    if (letGo.has(contents) || leaves(name)) event.preventDefault()
   })
   contents.on('dom-ready', () => {
     const url = contents.getURL()
@@ -337,7 +547,7 @@ function guard(name, entry) {
     entry.failed = { code: 0, description: 'The page stopped.', url: contents.getURL() }
     layout()
   })
-  contents.on('before-input-event', shortcut)
+  contents.on('before-input-event', (event, input) => shortcut(event, input, name))
 }
 
 /** A page went somewhere by itself (the hub's own tabs): the sidebar follows. */
@@ -362,7 +572,8 @@ function show(id, url) {
   const contents = entry.view.webContents
   const current = contents.getURL()
   let target = url
-  if (!target && !current) target = pages.pageUrl(origin, page)
+  if (!target && !current) target = parked.get(page.view) ?? pages.pageUrl(origin, page)
+  parked.delete(page.view)
   // The hub's tabs are its #hash: changing only that keeps the page as it is, without loading again.
   if (!target && page.view === 'hub' && pages.pageFor(current, origin, null) !== id) target = pages.pageUrl(origin, page)
   if (target) {
@@ -389,17 +600,18 @@ function activeEntry() {
   return views.get(pages.pageById(active)?.view) ?? null
 }
 
-function shortcut(event, input) {
+/** The window's keys, pressed in the view [from], or in the sidebar (null). */
+function shortcut(event, input, from) {
   if (input.type !== 'keyDown') return
   const ctrl = input.control || input.meta
   const key = input.key.length === 1 ? input.key.toLowerCase() : input.key
   const entry = activeEntry()
   const contents = entry?.view.webContents
-  if (ctrl && !input.alt && !input.shift && /^[1-9]$/.test(key)) {
-    const page = pages.PAGES[Number(key) - 1]
-    if (page && origin && pages.takesPage(panel)) {
+  const asked = ctrl && !input.alt && !input.shift ? pages.pageForKey(key, from) : null
+  if (asked) {
+    if (origin && pages.takesPage(panel)) {
       panel = null
-      show(page.id)
+      show(asked)
     }
   } else if ((ctrl && !input.alt && key === 'r') || key === 'F5') {
     if (entry && !panel) reload(entry, input.shift)
@@ -430,13 +642,88 @@ function signInHub(server, user, password) {
   })
 }
 
+/** The headers for the window's own request to `url`: the device login's where it belongs. */
+function serverHeaders(url, headers) {
+  const header = origin ? login.headerFor(url, origin) : null
+  return header ? { ...headers, Authorization: header } : headers
+}
+
+/** Asks the hub with the device login alone (no cookie counts beside it). Resolves to its answer. */
+function askWithDevice(server) {
+  return hub.fetch(`${server}/xrnhub/api/services`, {
+    headers: { 'X-Xrn-Client': CLIENT, Authorization: `Bearer ${login.token}` },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  })
+}
+
+/**
+ * Checks the device login with the hub, when there is one to check. Found right: kept as found
+ * right, so the next start uses it at once, and the sync password is no longer kept, since nothing
+ * here needs it now. Refused: forgotten as found right. Returns the login's state.
+ */
+function checkDevice() {
+  deviceCheck ??= askDevice().finally(() => {
+    deviceCheck = null
+  })
+  return deviceCheck
+}
+
+async function askDevice() {
+  // Signed out of the window: the device login waits for setting up again.
+  if (!origin || store.get('device') === 'off' || !login.due()) return login.state
+  const server = origin
+  const token = login.token
+  const reply = await askWithDevice(server).catch(() => null)
+  if (server !== origin || token !== login.token || !reply) return login.state
+  login.checked(reply.status)
+  if (login.state === 'on') {
+    if (store.get('deviceId') !== login.id) store.set({ deviceId: login.id })
+    if (reply.ok) store.forgetLogin('sync')
+  } else if (login.state === 'refused' && store.get('deviceId') === login.id) {
+    store.set({ deviceId: null })
+  }
+  broadcast()
+  return login.state
+}
+
+/**
+ * Signs the pages in: with the device login when there is one the hub takes, else with the kept
+ * password (renewSession). Resolves to whether the pages loaded so far should start again.
+ */
+async function signInPages() {
+  const before = login.state
+  if ((await checkDevice()) === 'on') {
+    if (before === 'on') return false
+    await markSignedIn()
+    return true
+  }
+  const renewed = await renewSession()
+  return renewed || before === 'on'
+}
+
+/**
+ * A request with the device login came back refused (401: it was revoked) or, for one service, not
+ * reaching it (403). The pages it reached start again on the cookie, signed in by the kept password
+ * where there is one.
+ */
+async function deviceFailed(said) {
+  if (said === 'refused') {
+    if (store.get('deviceId') === login.id) store.set({ deviceId: null })
+    broadcast()
+    await renewSession(true)
+  }
+  reloadViews()
+  pollStatus()
+}
+
 /**
  * The session lasts 30 days. With the password kept, sign in again when it is nearly over, so a page
- * never meets its own sign-in form. Without one, the pages ask, as in a browser.
+ * never meets its own sign-in form. Without one, the pages ask, as in a browser. With the device
+ * login on, there is nothing to renew.
  */
 async function renewSession(force = false) {
   const kept = store.login('sync')
-  if (!kept || !origin) return false
+  if (!kept || !origin || login.usable()) return false
   if (!force) {
     const cookies = await hub.cookies.get({ url: origin, name: 'xrn_session' }).catch(() => [])
     const expires = cookies[0]?.expirationDate ?? 0
@@ -450,9 +737,14 @@ async function renewSession(force = false) {
   return true
 }
 
-/** Every page loaded while signed out drew its sign-in form, or nothing: they start again. */
-function reloadViews() {
-  for (const entry of views.values()) {
+/**
+ * Every page loaded while signed out drew its sign-in form, or nothing: they start again. One that
+ * holds something unsaved was signed in, and stays.
+ */
+async function reloadViews() {
+  const held = await holding()
+  for (const [name, entry] of views) {
+    if (held.includes(name)) continue
     const url = entry.view.webContents.getURL()
     if (!url || url.startsWith('chrome-error:')) continue
     entry.failed = null
@@ -493,15 +785,28 @@ function startStatus() {
 async function pollStatus() {
   if (!origin) return
   const server = origin
+  // The keyring's file comes and goes with the session (xrn-secret runtime), and may be replaced;
+  // one not checked yet (the server didn't answer), or refused an hour ago, is asked about again.
+  const wasOn = login.usable()
+  const changed = readDevice()
+  if (!deviceCheck && (changed || (login.due() && login.state === 'unchecked'))) {
+    signInPages().then(restart => (restart || (changed && wasOn)) && reloadViews()).catch(() => {})
+  }
   let reply = null
   let signedIn = null
   try {
-    const answer = await hub.fetch(`${server}/xrnhub/api/services`, {
+    const url = `${server}/xrnhub/api/services`
+    const carried = login.headerFor(url, server)
+    const answer = await hub.fetch(url, {
       credentials: 'include',
-      headers: { 'X-Xrn-Client': CLIENT },
+      headers: serverHeaders(url, { 'X-Xrn-Client': CLIENT }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     })
     signedIn = answer.status !== 401
+    if (carried && carried === login.headerFor(url, server) && (answer.status === 401 || answer.status === 403)) {
+      const said = answer.status === 401 ? login.refuse() : (login.off.add('xrnhub'), 'off')
+      if (said) setImmediate(() => deviceFailed(said))
+    }
     reply = answer.ok ? await answer.json() : {}
   } catch {
     reply = null
@@ -513,6 +818,46 @@ async function pollStatus() {
   if (signedIn === false && store.login('sync') && Date.now() - lastRenew > 3600_000) {
     if (await renewSession(true)) reloadViews()
     pollStatus()
+  }
+}
+
+/**
+ * Tells the hub which version of each laptop app is installed, and which older one still runs: once
+ * after the start, then only when that changes. Signed out, it waits for the next turn. The AppImages'
+ * MD5s are kept in the profile against each file's size and time, so an unchanged one isn't read.
+ */
+async function reportVersions() {
+  if (!origin) return
+  const server = origin
+  const memory = path.join(app.getPath('userData'), 'installed.json')
+  let known = {}
+  try {
+    const kept = JSON.parse(fs.readFileSync(memory, 'utf8'))
+    if (kept && typeof kept === 'object' && !Array.isArray(kept)) known = kept
+  } catch {
+    // none yet: every AppImage is read once
+  }
+  const home = os.homedir()
+  const found = await installed.laptopVersions({ home, cache: process.env.XDG_CACHE_HOME || path.join(home, '.cache'), known })
+  try {
+    fs.writeFileSync(memory, JSON.stringify(known), { mode: 0o600 })
+  } catch {
+    // read again next time
+  }
+  const said = JSON.stringify(found)
+  if (!found.length || said === versionsSent) return
+  try {
+    const url = `${server}/xrnhub/api/events`
+    const reply = await hub.fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: serverHeaders(url, { 'X-Xrn-Client': CLIENT, 'Content-Type': 'application/json' }),
+      body: JSON.stringify(installed.eventsBody(found)),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    })
+    if (reply.ok) versionsSent = said
+  } catch {
+    // the server didn't answer: the next turn tries again
   }
 }
 
@@ -542,6 +887,15 @@ function registerIpc() {
       return fn(...args)
     })
   }
+  // The hub's own page, in its own view, asking for this laptop's mail; no other page of the server's.
+  ipcMain.handle('xrnhub:mail', (event, q, limit) => {
+    const contents = views.get('hub')?.view.webContents
+    const frame = event.senderFrame
+    if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || !origin || pages.viewOf(frame.url, origin) !== 'hub') {
+      throw new Error('not allowed')
+    }
+    return mailSearch?.search(q, limit) ?? null
+  })
   const text = (value, max) => (typeof value === 'string' && value.length <= max ? value : null)
 
   handle('xrnhub:state', () => snapshot())
@@ -566,6 +920,8 @@ function registerIpc() {
     if (address === null || user === null || password === null) return { error: 'Something in the form isn\'t right' }
     const found = pages.normaliseAddress(address)
     if (found.error) return { error: found.error, field: 'address' }
+    readDevice()
+    if (login.token && login.state !== 'refused' && !password) return setUpWithDevice(found.origin)
     if (!user.trim() || !password) return { error: 'Type your name and password', field: user.trim() ? 'password' : 'user' }
     let reply
     try {
@@ -577,8 +933,9 @@ function registerIpc() {
     if (reply.status === 429) return { error: 'Too many tries' }
     if (!reply.ok) return { error: `The server answered ${reply.status}`, field: 'address' }
     if (origin && origin !== found.origin) closeViews()
+    if (origin !== found.origin) login.reset()
     origin = found.origin
-    store.set({ address: origin, user: user.trim() })
+    store.set({ address: origin, user: user.trim(), device: null })
     const kept = store.keepLogin('sync', user.trim(), password)
     panel = null
     await markSignedIn()
@@ -618,16 +975,49 @@ function registerIpc() {
   handle('xrnhub:sign-out', () => signOut(true))
 }
 
+/** Setting up with the device login: only the address is asked, and the hub checks the login. */
+async function setUpWithDevice(server) {
+  login.reset()
+  let reply
+  try {
+    reply = await askWithDevice(server)
+  } catch {
+    return { error: 'Can\'t reach that address', field: 'address' }
+  }
+  if (reply.status === 429) return { error: 'Too many tries' }
+  login.checked(reply.status)
+  if (login.state === 'refused') {
+    broadcast() // the panel asks for the name and password instead
+    return { error: 'Device login refused' }
+  }
+  if (login.state !== 'on') return { error: `The server answered ${reply.status}`, field: 'address' }
+  if (origin && origin !== server) closeViews()
+  origin = server
+  store.set({ address: origin, deviceId: login.id, device: null })
+  if (reply.ok) store.forgetLogin('sync')
+  panel = null
+  await markSignedIn()
+  show(active)
+  startStatus()
+  return { ok: true, kept: false }
+}
+
 /**
  * Forgets the kept passwords, the pages' sign-in and what they cached, and goes back to setting up.
  * `tellServer` is false when a page has told it already.
  */
 async function signOut(tellServer) {
   if (!origin || panel === 'setup') return false
+  if (tellServer && !(await mayLeaveAll())) return false
   clearInterval(statusTimer)
-  // The kept password goes first, so a status check on its way can't sign in again with it.
+  // Before the session ends, or what the pages send as they close would be refused.
+  if (tellServer) await leaveViews()
+  // The kept password goes first, so a status check on its way can't sign in again with it; the
+  // device login stops, and waits for setting up again, even after a restart.
   logins.reset()
   store.forgetAll()
+  login.pause()
+  store.set({ deviceId: null, device: login.token ? 'off' : null })
   if (tellServer) {
     // The server ends the session too, so a copy of the cookie stops working; offline, it ends here only.
     await hub.fetch(`${origin}/xrnhub/api/session`, {
@@ -650,9 +1040,8 @@ async function signOut(tellServer) {
 }
 
 function closeViews() {
-  for (const { view } of views.values()) {
-    win?.contentView.removeChildView(view)
-    view.webContents.close()
-  }
+  const gone = [...views.values()].map(({ view }) => closeView(view))
   views.clear()
+  parked.clear()
+  return Promise.all(gone)
 }

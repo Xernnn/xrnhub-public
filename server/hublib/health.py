@@ -15,6 +15,14 @@ The same day can come from two sources: the watch through xrnfit and through Gad
 day xrnfit took over, or the watch and an export that covers the weeks before. Adding them would count that day twice, so for each day and kind one
 source counts, the first in PRIORITY that has something that day. Weighings don't add up, so every
 source's are listed.
+
+Steps, distance and active energy differ when that first source is the watch or the phone's own
+step counter (CARRIED): the watch isn't worn every day, and where both count, the two never agree.
+Each quarter hour of such a day counts whichever of them has more in it, so the phone fills the hours
+and days the watch was off, and a worn hour is the higher of the two counts.
+
+A day's sleep is every sleep that ends on it, the night and any nap, added up; its bedtime and
+waking are the night's, the longest of them.
 """
 import json
 import math
@@ -22,6 +30,8 @@ import re
 import sqlite3
 import time
 from datetime import datetime
+from itertools import groupby
+from operator import itemgetter
 
 SOURCE = re.compile(r"[a-z][a-z0-9.-]{0,59}")
 RECORD_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
@@ -32,7 +42,16 @@ KINDS = ("steps", "heart_rate", "resting_heart_rate", "sleep", "weight", "spo2",
 AMOUNTS = {"steps": "steps", "distance": "distance", "active_energy": "activeEnergy"}
 # Kinds sent as runs of [epoch ms, value] samples, one row each, and what a sample's value is.
 SAMPLED = {"heart_rate": "bpm", "spo2": "percent", "stress": "level"}
-PRIORITY = ("xrnfit-watch", "gadgetbridge", "xrnfit-scale", "import-mifitness", "import-renpho", "import-googlefit")
+PRIORITY = ("xrnfit-watch", "gadgetbridge", "xrnfit-scale", "import-mifitness", "import-renpho", "import-googlefit",
+            "phone")
+# The sources that count steps as they're taken: the watch on the wrist, through xrnfit or Gadgetbridge
+# before it, and the phone in a pocket. winners() gives each quarter hour to whichever counted more.
+WATCH = ("xrnfit-watch", "gadgetbridge")
+CARRIED = WATCH + ("phone",)
+# What xrnfit called the phone's counter before 27 Nov 2026: Health Connect's package for it, with a
+# part after it that changed with each Health Connect update, cut to 60 characters.
+PHONE_PACKAGE = "com.android.healthconnect.phone"
+QUARTER_MS = 15 * 60_000
 MAX_RECORDS = 1000
 MAX_SAMPLES = 2000
 MAX_STAGES = 200
@@ -66,6 +85,7 @@ CREATE TABLE IF NOT EXISTS health(
 CREATE INDEX IF NOT EXISTS health_day ON health(kind, day, source);
 CREATE INDEX IF NOT EXISTS health_kind_start ON health(kind, start);
 CREATE INDEX IF NOT EXISTS health_received ON health(received);
+CREATE INDEX IF NOT EXISTS health_source_received ON health(source, received);
 """
 
 
@@ -234,12 +254,49 @@ def write(log, user, doc, now_ms=None):
     return len(records), deleted
 
 
+def delete_one(log, user, doc):
+    """Deletes one record a person picked, as xrnfit's weighing list does for a guest the scale took
+    for its owner: {"source", "id"} as it was sent, or {"source", "kind", "at"} for the record of that
+    kind from that source starting (or with a sample) at that epoch ms, with every row it has. How
+    many records went: 0 when none is there (already gone), which is no error. Raises BadHealth."""
+    if not isinstance(doc, dict):
+        raise BadHealth('body must be {"source", "id"} or {"source", "kind", "at"}')
+    source, rid, kind, at = doc.get("source"), doc.get("id"), doc.get("kind"), doc.get("at")
+    if not isinstance(source, str) or not SOURCE.fullmatch(source):
+        raise BadHealth("bad source")
+    if rid is not None and (kind is not None or at is not None):
+        raise BadHealth("an id, or a kind and a time, not both")
+    db = log.db(user)
+    with db:
+        if rid is not None:
+            if not isinstance(rid, str) or not RECORD_ID.fullmatch(rid):
+                raise BadHealth("bad id")
+            rids = [rid]
+        else:
+            if kind not in KINDS:
+                raise BadHealth("bad kind")
+            if isinstance(at, bool) or not isinstance(at, int) or not 0 <= at < 2**53:
+                raise BadHealth("bad time")
+            rids = [r for r, in db.execute(
+                "SELECT DISTINCT rid FROM health WHERE source = ? AND kind = ? AND start = ?", (source, kind, at))]
+        gone = 0
+        for r in rids:
+            gone += db.execute("DELETE FROM health WHERE source = ? AND rid = ?", (source, r)).rowcount > 0
+    return gone
+
+
 # ---- reading it back ---------------------------------------------------------------------------
+
+
+def named(source):
+    """[source] by its name now: the phone's counter under one of its old names is "phone"."""
+    return "phone" if source.startswith(PHONE_PACKAGE) else source
 
 
 def rank(source):
     """Sort key: the sources in PRIORITY first, in its order, then the rest alphabetically."""
-    return (PRIORITY.index(source), "") if source in PRIORITY else (len(PRIORITY), source)
+    name = named(source)
+    return (PRIORITY.index(name), source) if name in PRIORITY else (len(PRIORITY), source)
 
 
 def chosen(db, kind, lo_day, hi_day):
@@ -316,13 +373,8 @@ def days(db, lo_day, hi_day):
         return out.setdefault(day, blank_day())
 
     for kind, key in AMOUNTS.items():
-        best = chosen(db, kind, lo_day, hi_day)
-        for day, source, total in db.execute(
-            "SELECT day, source, SUM(value) FROM health WHERE kind = ? AND day BETWEEN ? AND ? GROUP BY day, source",
-            (kind, lo_day, hi_day),
-        ):
-            if best.get(day) == source:
-                at(day)[key] = round(total)
+        for day, sources in counted(db, kind, lo_day, hi_day).items():
+            at(day)[key] = round(day_total(day, sources))
     for day, (low, mean, high) in spread(db, "heart_rate", lo_day, hi_day).items():
         at(day)["heartRate"] = {"min": whole(low), "avg": round(mean), "max": whole(high), "resting": None}
     best = chosen(db, "resting_heart_rate", lo_day, hi_day)
@@ -338,15 +390,18 @@ def days(db, lo_day, hi_day):
     for kind in ("spo2", "stress"):
         for day, (low, mean, high) in spread(db, kind, lo_day, hi_day).items():
             at(day)[kind] = {"min": whole(low), "avg": round(mean), "max": whole(high)}
+    longest = {}  # day: the minutes asleep in its longest sleep so far, the night
     for day, _, start, end, stages in sleep_sessions(db, lo_day, hi_day):
         night = stage_minutes(start, end, stages)
         sleep = at(day)["sleep"]
         if sleep is None:
             at(day)["sleep"] = {**night, "start": start, "end": end}
-        else:  # a nap and the night, from the same source: the day's sleep is both
+        else:  # a nap and the night, from the same source: the day's sleep is both, at the night's times
             for key, value in night.items():
                 sleep[key] += value
-            sleep["start"], sleep["end"] = min(sleep["start"], start), max(sleep["end"], end)
+            if night["minutes"] > longest[day]:
+                sleep["start"], sleep["end"] = start, end
+        longest[day] = max(longest.get(day, 0), night["minutes"])
     for day, value in db.execute(
         "SELECT day, value FROM health WHERE kind = 'weight' AND day BETWEEN ? AND ? ORDER BY start", (lo_day, hi_day),
     ):
@@ -374,31 +429,101 @@ def midnight_ms(day):
     return int(datetime.fromisoformat(day).timestamp() * 1000)
 
 
-def step_buckets(db, lo_day, hi_day, every_minutes):
-    """[(bucket start ms, steps)]: the steps of the source that counts each day, summed in buckets of
-    [every_minutes] counted from each day's local midnight, oldest first, empty buckets left out.
-    A record longer than a minute (an old export's hour) is shared out over the buckets it covers by
-    how much of it falls in each, so an hour's steps don't all land in its first minute. Each day's
-    buckets add up to its total in days()."""
-    every = every_minutes * MINUTE_MS
-    best = chosen(db, "steps", lo_day, hi_day)
-    sums = {}
-    rows = db.execute(
-        "SELECT day, source, start, end, value FROM health WHERE kind = 'steps' AND day BETWEEN ? AND ?",
-        (lo_day, hi_day),
+def shares(start, end, value, zero, every):
+    """[(bucket start, part start, part end, part of value)]: a record over the buckets of [every] ms
+    counted from [zero] that it covers, shared out by how much of it falls in each, so an old
+    export's hour doesn't all land in its first minute."""
+    lo = zero + (start - zero) // every * every
+    if end <= lo + every:  # most records: the watch's minutes
+        return [(lo, start, end, value)]
+    out = []
+    while lo < end:
+        a, b = max(start, lo), min(end, lo + every)
+        if b > a:
+            out.append((lo, a, b, value * (b - a) / (end - start)))
+        lo += every
+    return out
+
+
+def counted(db, kind, lo_day, hi_day):
+    """{day: {source: [(start, end, amount)]}}: the records that make each day's figure of an AMOUNTS
+    kind. The first source in PRIORITY that has something that day counts alone, as for every kind;
+    but when that is the watch or the phone, every CARRIED source that day counts, and winners()
+    picks between them quarter hour by quarter hour. Imported days, and another app's, stay one
+    source's. The phone's counter under all its names is one source, "phone", and a record sent
+    under two of them (the same one sent again after a start over) counts once."""
+    rows = db.execute(  # in the index's order, so grouping them needs no sort
+        "SELECT day, source, start, end, value FROM health WHERE kind = ? AND day BETWEEN ? AND ? ORDER BY day, source",
+        (kind, lo_day, hi_day),
     )
-    for day, source, start, end, value in rows:
-        if best.get(day) != source:
-            continue
+    out = {}
+    for day, of_day in groupby(rows, key=itemgetter(0)):
+        sources = {}
+        for source, of_source in groupby(of_day, key=itemgetter(1)):
+            records = [(start, end if end and end > start else start + 1, value) for _, _, start, end, value in of_source]
+            name = named(source)
+            if name in sources:  # the phone under a second name that day
+                records = list(dict.fromkeys(sources[name] + records))
+            sources[name] = records
+        best = min(sources, key=rank)
+        keep = CARRIED if best in CARRIED else (best,)
+        out[day] = {name: records for name, records in sources.items() if name in keep}
+    return out
+
+
+def winners(day, sources):
+    """{quarter hour's start: (source, amount)}: for each quarter hour from [day]'s midnight, the
+    source of [sources] that counts it: the one with more in it, and between equal ones the first in
+    PRIORITY. Adding them would count the same walking twice, and the owner asked for the higher
+    (2026-12-01) over the watch's own. A record across a quarter hour's edge is shared out by time,
+    each part counting in its own quarter."""
+    zero = midnight_ms(day)
+    amounts = {}
+    for source, records in sources.items():
+        for start, end, value in records:
+            lo = zero + (start - zero) // QUARTER_MS * QUARTER_MS
+            if end <= lo + QUARTER_MS:  # most records, without the call
+                amounts[lo, source] = amounts.get((lo, source), 0) + value
+                continue
+            for lo, _, _, part in shares(start, end, value, zero, QUARTER_MS):
+                amounts[lo, source] = amounts.get((lo, source), 0) + part
+    ranks, out = {source: rank(source) for source in sources}, {}
+    for (lo, source), amount in amounts.items():
+        first = (-amount, ranks[source])
+        held = out.get(lo)
+        if held is None or first < held[2]:
+            out[lo] = (source, amount, first)
+    return {lo: (source, amount) for lo, (source, amount, _) in out.items()}
+
+
+def day_total(day, sources):
+    """A day's figure from what counted() has for it: one source's sum, or each quarter hour's winner's."""
+    if len(sources) == 1:
+        return sum(value for records in sources.values() for _, _, value in records)
+    return sum(amount for _, amount in winners(day, sources).values())
+
+
+def day_parts(day, sources):
+    """[(start, end, amount)] that add up to day_total(): one source's records, or each quarter
+    hour's part of its winner's."""
+    if len(sources) == 1:
+        return next(iter(sources.values()))
+    won, zero = winners(day, sources), midnight_ms(day)
+    return [(a, b, part) for source, records in sources.items() for start, end, value in records
+            for lo, a, b, part in shares(start, end, value, zero, QUARTER_MS) if won[lo][0] == source]
+
+
+def step_buckets(db, lo_day, hi_day, every_minutes):
+    """[(bucket start ms, steps)]: each day's steps as counted() has them, summed in buckets of
+    [every_minutes] counted from each day's local midnight, oldest first, empty buckets left out.
+    Each day's buckets add up to its total in days()."""
+    every = every_minutes * MINUTE_MS
+    sums = {}
+    for day, sources in counted(db, "steps", lo_day, hi_day).items():
         zero = midnight_ms(day)
-        end = end if end and end > start else start + 1
-        lo = zero + (start - zero) // every * every
-        while lo < end:
-            hi = lo + every
-            part = min(end, hi) - max(start, lo)
-            if part > 0:
-                sums[lo] = sums.get(lo, 0) + value * part / (end - start)
-            lo = hi
+        for start, end, value in day_parts(day, sources):
+            for lo, _, _, part in shares(start, end, value, zero, every):
+                sums[lo] = sums.get(lo, 0) + part
     # Whole steps that still add up to the day's total: each bucket gets the rounded running sum's
     # step, so two half hours of 2160.5 come out 2160 and 2161, not 2160 twice.
     out, day, run = [], None, 0.0
@@ -430,12 +555,13 @@ def body_of(detail):
 
 
 def weighings(db, lo_day, hi_day):
-    """[(ms, kg, impedance or None, source, body or None)], every source's, oldest first."""
+    """[(ms, kg, impedance or None, source, body or None, id)], every source's, oldest first."""
     rows = db.execute(
-        "SELECT start, value, detail, source FROM health WHERE kind = 'weight' AND day BETWEEN ? AND ? ORDER BY start",
+        "SELECT start, value, detail, source, rid FROM health WHERE kind = 'weight' AND day BETWEEN ? AND ? ORDER BY start",
         (lo_day, hi_day),
     )
-    return [(start, whole(value), impedance_of(detail), source, body_of(detail)) for start, value, detail, source in rows]
+    return [(start, whole(value), impedance_of(detail), source, body_of(detail), rid)
+            for start, value, detail, source, rid in rows]
 
 
 def latest(db, kind):
@@ -521,13 +647,186 @@ def received_by_day(db, since_ms):
     ).fetchall())
 
 
-def last_received(db):
-    """When the newest record arrived, in ms, or None when none ever has. Asked on its own, MAX
-    reads one entry of health_received; beside COUNT(*) it read the whole table."""
-    return db.execute("SELECT MAX(received) FROM health").fetchone()[0]
+def last_received(db, source=None):
+    """When the newest record (of [source], if given) arrived, in ms, or None when none ever has.
+    Asked on its own, MAX reads one entry of an index; beside COUNT(*) it read the whole table."""
+    if source is None:
+        return db.execute("SELECT MAX(received) FROM health").fetchone()[0]
+    return db.execute("SELECT MAX(received) FROM health WHERE source = ?", (source,)).fetchone()[0]
 
 
 def size(db):
     """(rows, when the newest arrived in ms or None), for the API's index. The count reads every
     row of an index: Today and the Overview ask last_received instead."""
     return db.execute("SELECT COUNT(*) FROM health").fetchone()[0], last_received(db)
+
+
+# ---- the export --------------------------------------------------------------------------------
+# This table is the only copy of the health history, so it can be written out whole: as JSON, a
+# record a sender's reading in the shape /api/health takes it (with its source), so a copy could be
+# posted back; or as CSV, a line a row, for a spreadsheet. Nothing leaves the server for it: the
+# command writes a file on it, and the owner's own request downloads one.
+
+EXPORT_FORMATS = ("csv", "json")
+EXPORT_COLUMNS = ("source", "id", "kind", "day", "start", "end", "value", "detail")
+EXPORT_BATCH = 500  # rows read and written out at a time; a year of heart rate is half a million
+
+
+def export_rows(db, lo_day=None, hi_day=None):
+    """Every row kept, a record's rows together and in time order, of the days [lo_day] to [hi_day]
+    (either open). The order is the table's own key, so nothing is sorted."""
+    where, args = [], []
+    if lo_day:
+        where.append("day >= ?")
+        args.append(lo_day)
+    if hi_day:
+        where.append("day <= ?")
+        args.append(hi_day)
+    sql = "SELECT source, rid, kind, start, end, day, value, detail FROM health"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    return db.execute(sql + " ORDER BY source, rid, start", args)
+
+
+def export_record(rows):
+    """One record's rows as /api/health takes the record, with its source."""
+    source, rid, kind = rows[0][:3]
+    found = {"source": source, "id": rid, "kind": kind}
+    if kind in SAMPLED:
+        found["samples"] = [[r[3], whole(r[6])] for r in rows]
+        return found
+    _, _, _, start, end, _, value, detail = rows[0]
+    found["start"] = start
+    if kind in AMOUNTS:
+        found.update(end=end, value=whole(value))
+    elif kind == "sleep":
+        found.update(end=end, minutes=whole(round(value, 3)))
+        stages = stages_of(detail)
+        if stages:
+            found["stages"] = stages
+    else:
+        found["value"] = whole(value)
+        impedance, body = impedance_of(detail), body_of(detail)
+        if impedance is not None:
+            found["impedance"] = impedance
+        if body:
+            found["body"] = body
+    return found
+
+
+def iso_ms(ms):
+    """[ms] as a local time with its offset, to the millisecond: exact, and a spreadsheet reads it."""
+    if ms is None:
+        return ""
+    return datetime.fromtimestamp(ms / 1000).astimezone().isoformat(timespec="milliseconds")
+
+
+def export(db, fmt, lo_day=None, hi_day=None, now_ms=None):
+    """The rows of [lo_day] to [hi_day] (all, without them) as text in [fmt], a piece at a time, so
+    the whole history is never held at once."""
+    rows = export_rows(db, lo_day, hi_day)
+    if fmt == "csv":
+        import csv
+        import io
+
+        out = io.StringIO()
+        write = csv.writer(out, lineterminator="\n").writerow
+        write(EXPORT_COLUMNS)
+        while batch := rows.fetchmany(EXPORT_BATCH):
+            for source, rid, kind, start, end, day, value, detail in batch:
+                write((source, rid, kind, day, iso_ms(start), iso_ms(end), whole(value), "" if detail == "{}" else detail))
+            yield out.getvalue()
+            out.seek(0)
+            out.truncate()
+        yield out.getvalue()
+        return
+    head = {"exported": iso_ms(now_ms if now_ms is not None else int(time.time() * 1000)), "from": lo_day, "to": hi_day}
+    yield json.dumps(head, separators=(",", ":"))[:-1] + ',"records":['
+    first = True
+    record = []
+    while batch := rows.fetchmany(EXPORT_BATCH):
+        pieces = []
+        for row in batch:
+            if record and row[:3] != record[0][:3]:
+                pieces.append(("" if first else ",") + "\n" + json.dumps(export_record(record), separators=(",", ":")))
+                first = False
+                record = []
+            record.append(row)
+        yield "".join(pieces)
+    if record:
+        yield ("" if first else ",") + "\n" + json.dumps(export_record(record), separators=(",", ":"))
+    yield "\n]}\n"
+
+
+def export_name(fmt, lo_day=None, hi_day=None, today=None):
+    """The file's name: health-<today>, or health-<from>-to-<to> for a part."""
+    if lo_day or hi_day:
+        return f"health-{lo_day or 'start'}-to-{hi_day or today}.{fmt}"
+    return f"health-{today}.{fmt}"
+
+
+def cli(argv):
+    """`xrnhub.py health export`: the health history written to a file on this machine."""
+    import argparse
+    import os
+    import sys
+    from datetime import date
+
+    from . import login
+
+    def day(text):
+        try:
+            found = date.fromisoformat(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} isn't a day, as 2026-11-15") from None
+        if not 1900 <= found.year <= 2100:
+            raise argparse.ArgumentTypeError("a day from 1900 to 2100")
+        return found.isoformat()
+
+    p = argparse.ArgumentParser(prog="xrnhub.py health", description="The health history, kept only in the hub.")
+    p.add_argument("action", choices=("export",))
+    p.add_argument("--from", dest="lo", type=day, help="the first day (default: the first kept)")
+    p.add_argument("--to", dest="hi", type=day, help="the last day (default: the last kept)")
+    p.add_argument("--format", choices=EXPORT_FORMATS, default="json")
+    p.add_argument("--out", help="the file to write (default: health-<day>.<format> here; - for standard output)")
+    p.add_argument("--user", help="whose (default: the first user in the users file)")
+    p.add_argument("--data", required=True, help="the hub's data folder")
+    p.add_argument("--users", required=True, help="the htpasswd file the hub reads")
+    args = p.parse_args(argv)
+    if args.lo and args.hi and args.lo > args.hi:
+        sys.exit("--from is after --to")
+    names = login.read_names(os.path.expanduser(args.users))
+    user = args.user or next(iter(names), None)
+    if not user or user not in names:
+        sys.exit(f"no such user in {args.users}")
+    path = os.path.join(os.path.expanduser(args.data), "users", user, "hub.sqlite")
+    if not os.path.isfile(path):
+        sys.exit(f"{user} has no health kept here")
+    from urllib.parse import quote
+
+    db = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
+    try:
+        pieces = export(db, args.format, args.lo, args.hi)
+        if args.out == "-":
+            for piece in pieces:
+                sys.stdout.write(piece)
+            return
+        out = args.out or export_name(args.format, args.lo, args.hi, date.today().isoformat())
+        tmp = f"{out}.{os.getpid()}.tmp"
+        try:
+            # Health is the owner's alone: the file is theirs to read, as hub.sqlite is.
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                for piece in pieces:
+                    f.write(piece)
+            os.replace(tmp, out)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+        rows = db.execute("SELECT COUNT(*) FROM health" + (" WHERE day BETWEEN ? AND ?" if args.lo or args.hi else ""),
+                          (args.lo or "0000", args.hi or "9999") if args.lo or args.hi else ()).fetchone()[0]
+        print(f"Wrote {rows} rows of {user}'s health to {out}.", file=sys.stderr)
+    except sqlite3.Error as e:
+        sys.exit(f"can't read {path}: {e}")
+    finally:
+        db.close()

@@ -82,7 +82,7 @@
 
 .app-links a { padding: 4px 10px; border-radius: 9px; color: var(--muted); font-size: 13px; font-weight: 600; }
 
-.app-links a:not(:last-child) { background: var(--surface-2); color: var(--text); }
+.app-links a.open { background: var(--surface-2); color: var(--text); }
 
 @media (hover: hover) {
   .app-links a:hover { background: var(--surface-2); color: var(--text); }

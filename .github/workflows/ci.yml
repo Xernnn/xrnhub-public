@@ -1,9 +1,15 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Once per PR (no second run on the merge to the main branch), and a newer push to a PR cancels
+# its older run: private repos get 2,000 free Actions minutes a month, and the November sweeps
+# used them up. Run it on the main branch by hand with "Run workflow" (workflow_dispatch).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Read-only: CI checks code and needs to change nothing on the repository.
 permissions:
@@ -36,3 +42,17 @@ jobs:
       - name: Server tests
         working-directory: tests
         run: python -m unittest discover
+
+  # The web pages' and the laptop window's own rules. Neither needs a package, nor Electron: Node's
+  # test runner is all, as it comes with the runner.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Web tests
+        run: node --test tests/web/*.test.mjs
+
+      - name: Laptop window tests
+        working-directory: desktop
+        run: npm test

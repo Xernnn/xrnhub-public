@@ -18,11 +18,14 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from . import ical
-from .machine import home_folder
 
 MAX_ICS = 1024 * 1024  # one event; anything bigger isn't a calendar entry
 CAL_REFRESH_S = 300
 CAL_MEMO_SIZE = 16  # the same few ranges are asked for over and over between sweeps
+# The folders every browser has, by xrnmark's ids for them, and how deep its folders may nest.
+MARK_ROOTS = {"toolbar": "Toolbar", "menu": "Menu", "other": "Other", "mobile": "Mobile"}
+MARK_DEPTH = 1000
+MARK_GONE_MS = 30 * 86400 * 1000  # xrnmark-sync's DEVICE_GONE_MS
 RACY_S = 2  # a file read this soon after it changed may change again under the same mtime
 
 
@@ -42,12 +45,14 @@ class Sources:
         self.calendar = CalendarIndex(os.path.join(home, "radicale", "collections", "collection-root", user))
         self.entry_times = {}
         self.entry_notes = {}
-        self._habits_hit = None  # (the files' stamps, when read, (habits, entries, start hour), times, notes)
+        self.entry_auto = {}  # (habit, day): the xrnloop server's rule that wrote the entry, as "weight"
+        self._habits_hit = None  # (the files' stamps, when read, (habits, entries, start hour), times, notes, auto)
+        self.finder = None  # what search.py keeps of this user's things
         self._rule_lock = threading.Lock()
         self._rule_log = None  # (device, inode, bytes read, the last line read, the events in them)
 
     def path(self, service, *parts):
-        return os.path.join(home_folder(self.home, f"{service}-sync"), "data", "users", self.user, *parts)
+        return os.path.join(self.home, f"{service}-sync", "data", "users", self.user, *parts)
 
     def cached_json(self, path):
         """A parsed file, read again only when it changes; xrnrule's is big and asked for often."""
@@ -62,19 +67,19 @@ class Sources:
         self._json_cache[path] = (stamp, doc)
         return doc
 
-    # ---- xrnloops ----------------------------------------------------------------------------
+    # ---- xrnloop -----------------------------------------------------------------------------
 
     def habits(self):
         """(habits, {habit uuid: {date string: value}}, the hour a habit day starts). Read again
         only when the database or its write-ahead log changes: Today, Review and the nudges each
         ask, every minute, and every entry ever made is in it. Callers only read what comes back."""
-        path = self.path("xrnloops", "loop.sqlite")
+        path = self.path("xrnloop", "loop.sqlite")
         stamp = file_stamp(path), file_stamp(path + "-wal")
         if stamp[0] is None:
             return [], {}, 3
         hit = self._habits_hit
         if hit and hit[0] == stamp and hit[1] - max(s[0] for s in stamp if s) / 1e9 > RACY_S:
-            self.entry_times, self.entry_notes = hit[3], hit[4]
+            self.entry_times, self.entry_notes, self.entry_auto = hit[3], hit[4], hit[5]
             return hit[2]
         read_at = time.time()
         try:
@@ -110,16 +115,25 @@ class Sources:
             entries = {}
             times = {}
             notes = {}
-            for habit, day, value, text, mtime in db.execute("SELECT habit, date, value, notes, mtime FROM entries"):
+            auto = {}
+            # Which of the server's own rules wrote an entry (xrnloop-sync since 2026-12-04, "Where a
+            # tick came from" in its XRNLOOP.md): '' for one made by hand. An older database has no
+            # such column, and then nothing is marked.
+            marked = "auto" in {r[1] for r in db.execute("PRAGMA table_info(entries)")}
+            sql = f"SELECT habit, date, value, notes, mtime, {'auto' if marked else chr(39) * 2} FROM entries"
+            for habit, day, value, text, mtime, rule in db.execute(sql):
                 entries.setdefault(habit, {})[day] = value
                 times[(habit, day)] = mtime
                 if text:
                     notes[(habit, day)] = text
+                if rule and isinstance(rule, str):
+                    auto[(habit, day)] = rule
             # A tick from the page has to carry these back: a newer time to win, the note to keep it.
             self.entry_times = times
             self.entry_notes = notes
+            self.entry_auto = auto
             found = habits, entries, meta.get("day_start_hour", 3)
-            self._habits_hit = (stamp, read_at, found, times, notes)
+            self._habits_hit = (stamp, read_at, found, times, notes, auto)
             return found
         except sqlite3.Error:
             return [], {}, 3
@@ -165,6 +179,13 @@ class Sources:
             self._rule_log = (*seen[:2], seen[2] + end, lines[-1] if lines else seen[3], found)
             return [e for e in found if e["at"] >= since_ms]
 
+    def rule_usage(self):
+        """The devices' screen time as xrnrule-sync keeps it (usage.json; the laptop and the phone
+        send it): {"days": {device: {"YYYY-MM-DD": {"apps": {app id: ms}, "sites": {host: ms}}}},
+        "names": {app id: name}}. Empty when there's none."""
+        doc = self.cached_json(self.path("xrnrule", "usage.json"))
+        return doc if isinstance(doc, dict) else {}
+
     # ---- xrnwal ---------------------------------------------------------------------------
 
     def wallet(self):
@@ -188,6 +209,167 @@ class Sources:
         items = data.get("items") if isinstance(data, dict) else None
         return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
+    # ---- xrnmark (for search) ----------------------------------------------------------------
+
+    def bookmarks(self):
+        """[{"id", "title", "url", "folders", "added"}] from the bookmark tree xrnmark's browsers share
+        (its docs/spec.md): `folders` are the names on the way down to it, `added` epoch ms or None.
+        Not kept here as the other files are: the tree runs to megabytes, and search keeps its own."""
+        doc = read_whole(self.path("xrnmark", "bookmarks.json"))
+        data = doc.get("data") if isinstance(doc, dict) else None
+        nodes = data.get("nodes") if isinstance(data, dict) else None
+        nodes = {k: n for k, n in nodes.items() if isinstance(n, dict)} if isinstance(nodes, dict) else {}
+        paths = {root: (name,) for root, name in MARK_ROOTS.items()}
+
+        def path_of(nid):
+            """The folders down to and including [nid], walked up without recursion: a damaged tree can
+            hold a loop, which ends at the first folder met twice."""
+            climbed, seen = [], set()
+            while nid not in paths and nid in nodes and nid not in seen and len(climbed) < MARK_DEPTH:
+                seen.add(nid)
+                climbed.append(nid)
+                nid = nodes[nid].get("parent")
+                if not isinstance(nid, str):
+                    break
+            above = paths.get(nid, ()) if isinstance(nid, str) else ()
+            for folder in reversed(climbed):
+                # A name under the browser's own folders stands without theirs: "Uni", not "Toolbar / Uni".
+                name = nodes[folder].get("title")
+                above = (above if nodes[folder].get("parent") not in MARK_ROOTS else ()) + (
+                    (name,) if isinstance(name, str) and name else ())
+                paths[folder] = above
+            return above
+
+        found = []
+        for nid, node in nodes.items():
+            url, title, parent = node.get("url"), node.get("title"), node.get("parent")
+            if node.get("kind") != "bookmark" or not isinstance(url, str):
+                continue
+            added = node.get("ct")
+            found.append({
+                "id": nid, "title": title if isinstance(title, str) else "", "url": url,
+                "folders": path_of(parent) if isinstance(parent, str) else (),
+                "rooted": parent in MARK_ROOTS if isinstance(parent, str) else False,
+                "added": added if isinstance(added, int) and not isinstance(added, bool) and added > 0 else None,
+            })
+        return found
+
+    def tabs(self, now_ms):
+        """[{"id", "title", "url", "device", "seen"}]: every device's open tabs as xrnmark-sync last heard
+        them, the devices it has stopped listing (30 days unheard) left out."""
+        doc = read_whole(self.path("xrnmark", "tabs.json"))
+        devices = doc.get("devices") if isinstance(doc, dict) else None
+        found = []
+        for device, entry in devices.items() if isinstance(devices, dict) else ():
+            seen = entry.get("updated") if isinstance(entry, dict) else None
+            if not isinstance(seen, int) or isinstance(seen, bool) or now_ms - seen >= MARK_GONE_MS:
+                continue
+            name, tabs = entry.get("name"), entry.get("tabs")
+            for i, tab in enumerate(tabs if isinstance(tabs, list) else ()):
+                if isinstance(tab, dict) and isinstance(tab.get("url"), str):
+                    title = tab.get("title")
+                    found.append({"id": f"{device}/{i}", "title": title if isinstance(title, str) else "",
+                                  "url": tab["url"], "device": name if isinstance(name, str) else "", "seen": seen})
+        return found
+
+    # ---- xrnimg (for search) -----------------------------------------------------------------
+
+    def photo_files(self):
+        """(the user's library, the place names every library shares)."""
+        return self.path("xrnimg", "photos.sqlite"), os.path.join(self.home, "xrnimg-sync", "data", "places.sqlite")
+
+    def photos(self):
+        """{"albums", "places", "days"} of xrnimg's library, for finding them: names, dates and counts, never a
+        photo, its file name or where exactly it was taken. Raises Unreadable.
+
+        albums  [{"id", "title", "description", "count", "first", "last"}], the days as dates or None
+        places  [{"id", "name", "region", "country", "count", "page"}]: what xrnimg's Places page groups by
+                (the city, where there is one), and with `page` False the suburbs inside those
+        days    [(date, count)]
+
+        A photo's day is the one on the clock where it was taken, as xrnimg has it (library.py,
+        LOCAL_TIME). The trash is left out everywhere, the archive from places and days, as there."""
+        library, names = self.photo_files()
+        local = "(COALESCE(i.edit_utc, i.taken_utc, i.created) + COALESCE(i.edit_tz, i.tz_min, 0) * 60000)"
+        db = open_read_only(library)
+        try:
+            albums = [
+                {"id": aid, "title": str(title or ""), "description": str(about or ""), "count": count,
+                 "first": day_of_ms(first), "last": day_of_ms(last)}
+                for aid, title, about, count, first, last in db.execute(
+                    f"SELECT a.id, a.title, a.description, COUNT(i.id), MIN({local}), MAX({local}) FROM albums a "
+                    "LEFT JOIN album_items ai ON ai.album_id = a.id AND ai.member = 1 "
+                    "LEFT JOIN items i ON i.id = ai.item_id AND i.trashed_at IS NULL "
+                    "WHERE a.deleted = 0 GROUP BY a.id")]
+            shown = "i.trashed_at IS NULL AND i.archived = 0"
+            days = {}
+            # Whole days since 1970, rounded down before it too.
+            for n, count in db.execute(
+                    f"SELECT ({local} - (({local} % 86400000) + 86400000) % 86400000) / 86400000 AS n, COUNT(*) "
+                    f"FROM items i WHERE {shown} GROUP BY n"):
+                day = day_of_ms(n * 86400000) if isinstance(n, int) else None
+                if day:
+                    days[day] = count
+            grouped = db.execute(f"SELECT COALESCE(i.city_id, i.place_id) AS p, COUNT(*) FROM items i WHERE {shown} "
+                                 "AND p IS NOT NULL GROUP BY p").fetchall()
+            inside = db.execute(f"SELECT i.place_id, COUNT(*) FROM items i WHERE {shown} AND i.city_id IS NOT NULL "
+                                "AND i.place_id IS NOT NULL AND i.place_id <> i.city_id GROUP BY i.place_id").fetchall()
+        except (sqlite3.Error, OverflowError) as e:
+            raise Unreadable(library) from e
+        finally:
+            db.close()
+        places = []
+        if (grouped or inside) and os.path.exists(names):
+            db = open_read_only(names)
+            try:
+                known = {}
+                wanted = sorted({p for p, _ in [*grouped, *inside] if isinstance(p, int)})
+                for i in range(0, len(wanted), 500):
+                    some = wanted[i:i + 500]
+                    known.update((r[0], r[1:]) for r in db.execute(
+                        f"SELECT id, name, region, country FROM places WHERE id IN ({','.join('?' * len(some))})", some))
+            except sqlite3.Error as e:
+                raise Unreadable(names) from e
+            finally:
+                db.close()
+            for rows, page in ((grouped, True), (inside, False)):
+                for pid, count in rows:
+                    if pid in known:
+                        name, region, country = (str(v or "") for v in known[pid])
+                        places.append({"id": pid, "name": name, "region": region, "country": country, "count": count,
+                                       "page": page})
+        return {"albums": albums, "places": places, "days": sorted(days.items())}
+
+
+class Unreadable(Exception):
+    """A file that's there and can't be read just now (being written, damaged): what was read from it
+    before still stands. Says which file, nothing from inside it."""
+
+
+def read_whole(path):
+    """A JSON file's content, {} when there is none. Raises Unreadable, where read_json says None."""
+    if not os.path.exists(path):
+        return {}
+    doc = read_json(path)
+    if doc is None:
+        raise Unreadable(path)
+    return doc
+
+
+def open_read_only(path):
+    try:
+        return sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error as e:
+        raise Unreadable(path) from e
+
+
+def day_of_ms(ms):
+    """The day of a clock time kept as if it were UTC, or None."""
+    try:
+        return date(1970, 1, 1) + timedelta(days=ms // 86400000) if isinstance(ms, int) else None
+    except OverflowError:
+        return None
+
 
 def file_stamp(path):
     """(mtime ns, size, inode) of a file, or None when it isn't there."""
@@ -206,10 +388,15 @@ def still_there(f, offset, line):
     return f.read(len(line)) == line
 
 
+def insta_db(home):
+    """xrnins' database, ~/xrnins/data/xrnins.sqlite."""
+    return os.path.join(home, "xrnins", "data", "xrnins.sqlite")
+
+
 def insta_songs(home):
-    """(songs, holds) from xrninsta, the song-of-the-day bot, oldest day first. It's one person's list
+    """(songs, holds) from xrnins, the song-of-the-day bot, oldest day first. It's one person's list
     and isn't kept per user, so the API shows it to the server's owner only."""
-    path = os.path.join(home, "xrninsta", "data", "xrninsta.sqlite")
+    path = insta_db(home)
     if not os.path.exists(path):
         return [], []
     try:
@@ -237,11 +424,13 @@ class CalendarIndex:
     def __init__(self, root):
         self.root = root
         self.lock = threading.Lock()
+        self.sweeping = threading.Lock()  # held by whichever thread is at it
         self.parsed = {}  # path -> (mtime, events)
         self.events = []
         self.calendars = {}  # folder -> {"name", "color"}
         self.memo = {}  # (first, last) -> what between() found; callers only read it
         self.ready = False
+        self.version = 0  # goes up with each change to the list, so what's worked out from it can tell
         self.swept_at = 0
         self.checked = 0  # time.monotonic() of the last sweep
 
@@ -252,7 +441,31 @@ class CalendarIndex:
         self.sweep()
         return True
 
+    def freshen(self, age):
+        """Starts a sweep on a thread of its own when the last is [age] seconds old and none is at it: a
+        search takes the list there is, and the next one finds what has come in since."""
+        if self.ready and time.monotonic() - self.checked < age or not self.sweeping.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                self._sweep()
+            finally:
+                self.sweeping.release()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def files(self):
+        """({path: (mtime, its events)}, {folder: {"name", "color"}}) of the last finished sweep. A file
+        that hasn't changed keeps the same pair, so whoever works something out from it can tell."""
+        with self.lock:
+            return self.parsed, self.calendars
+
     def sweep(self):
+        with self.sweeping:
+            self._sweep()
+
+    def _sweep(self):
         parsed = {}
         calendars = {}
         events = []
@@ -290,6 +503,7 @@ class CalendarIndex:
             if changed or not self.ready:
                 self.parsed, self.events, self.calendars = parsed, events, calendars
                 self.memo = {}
+                self.version += 1
             self.ready = True
             self.swept_at = time.time()
             self.checked = time.monotonic()

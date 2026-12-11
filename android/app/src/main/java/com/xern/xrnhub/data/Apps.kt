@@ -12,6 +12,21 @@ data class AppGroup(val id: String, val title: String = "")
 @Serializable
 data class Release(val kind: String = "", val version: String = "", val code: Long? = null)
 
+/** The version its repo is at: `on` is null for the app's one number, or the place it's the number of. */
+@Serializable
+data class PartVersion(val on: String? = null, val version: String = "")
+
+/** One of its repos: `on` is null for an app in one repo, or the place this one is for. */
+@Serializable
+data class Repo(val on: String? = null, val repo: String = "", val url: String = "")
+
+/**
+ * What the laptop last said it has of an app: the version installed (null when it couldn't tell) and
+ * any other still running from an earlier install.
+ */
+@Serializable
+data class LaptopVersion(val version: String? = null, val running: List<String> = emptyList(), val at: Double = 0.0)
+
 /** One project. The live fields come only to the server's owner; to anyone else they're null. */
 @Serializable
 data class HubApp(
@@ -26,6 +41,9 @@ data class HubApp(
     val server: String? = null,
     @SerialName("package") val packageName: String? = null,
     val web: String? = null,
+    /** Every repo; where it's in more than one, each says the place it's for. A hub from before them sends none. */
+    val repos: List<Repo> = emptyList(),
+    val versions: List<PartVersion> = emptyList(),
     val up: Boolean? = null,
     val since: Double? = null,
     val records: Long? = null,
@@ -34,6 +52,8 @@ data class HubApp(
     val lastIn: Double? = null,
     val backup: Double? = null,
     val released: List<Release> = emptyList(),
+    /** A hub from before the laptop reported sends none. */
+    val laptop: LaptopVersion? = null,
 )
 
 @Serializable
@@ -50,6 +70,8 @@ data class Installed(val name: String, val code: Long)
 
 private const val BACKUP_OK_S = 3 * 86400.0 // the monitor's own limit (watcher.BACKUP_STALE_S)
 private val RELEASE_WORDS = mapOf("phone" to "Phone app", "extension" to "Extension")
+// The place each kind of release is the version of.
+private val RELEASE_PLACE = mapOf("phone" to "Phone", "extension" to "Browser")
 
 /** Up or down, with how long for, as the Server page says it. */
 fun serviceWords(app: HubApp, now: Double = nowSeconds()): String = when {
@@ -71,6 +93,20 @@ fun backupIsOld(seconds: Double, now: Double = nowSeconds()): Boolean = now - se
 
 fun releaseWords(released: List<Release>): String =
     released.joinToString(" · ") { "${RELEASE_WORDS[it.kind] ?: it.kind} ${it.version}" }
+
+/** "1.0.0", or each place's where the parts are numbered apart: "Phone 1.0.0 · Laptop 1.2.0". */
+fun versionWords(versions: List<PartVersion>): String =
+    versions.joinToString(" · ") { v -> v.on?.let { "$it ${v.version}" } ?: v.version }
+
+/** The catalogue's version for what a release is of: that place's own, or the app's one number. */
+fun versionFor(app: HubApp, kind: String): String? {
+    val place = RELEASE_PLACE[kind]
+    return (app.versions.firstOrNull { it.on == place } ?: app.versions.firstOrNull { it.on == null })?.version
+}
+
+/** The releases the server hands out that aren't the repo's version: an update not out yet, or one ahead. */
+fun otherReleases(app: HubApp): List<Release> =
+    app.released.filter { release -> versionFor(app, release.kind)?.let { compareVersions(release.version, it) == 0 } != true }
 
 /**
  * The cards in the groups' order, with no heading between them. An app in a group the answer
@@ -115,6 +151,13 @@ fun installedWords(installed: Installed?): String = when {
     else -> installed.name
 }
 
+/** "1.3.0 · running 1.2.3", as the web page says it; null when the laptop said nothing of it. */
+fun laptopWords(laptop: LaptopVersion?): String? {
+    laptop ?: return null
+    val running = laptop.running.takeIf { it.isNotEmpty() }?.let { "running ${it.joinToString(", ")}" }
+    return listOfNotNull(laptop.version, running).joinToString(" · ").ifEmpty { null }
+}
+
 /** Under "On this phone", which already says what's installed. */
 fun updateWords(release: Release): String = "Update: ${release.version}"
 
@@ -131,6 +174,8 @@ fun factsOf(app: HubApp, installed: Installed?, now: Double = nowSeconds()): Lis
     holdsWords(app)?.let { add(Fact("Holds", it)) }
     app.lastIn?.let { add(Fact("Last sync", agoWords(it, now))) }
     app.backup?.let { add(Fact("Last backup", agoWords(it, now), bad = backupIsOld(it, now))) }
-    if (app.released.isNotEmpty()) add(Fact("Released", releaseWords(app.released)))
+    if (app.versions.isNotEmpty()) add(Fact("Version", versionWords(app.versions)))
+    otherReleases(app).takeIf { it.isNotEmpty() }?.let { add(Fact("Released", releaseWords(it))) }
+    laptopWords(app.laptop)?.let { add(Fact("On the laptop", it)) }
     if (app.packageName != null) add(Fact("On this phone", installedWords(installed)))
 }

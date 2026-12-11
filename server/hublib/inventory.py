@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from . import health
-from .machine import BY_NAME, SERVICES, home_folder
+from .machine import BY_NAME, SERVICES
 from .sources import insta_songs
 
 FED_DAYS = 30
@@ -25,28 +25,59 @@ RULE_STAMP = re.compile(rb'"at":\s*(\d{10,})')
 CALENDAR_CACHE = ".Radicale.cache"  # rebuilt by Radicale whenever it likes: not your data
 UNITS = {
     "calendar": "events",
-    "xrnloops": "check-ins",
+    "xrnloop": "check-ins",
     "xrnrule": "reports",
     "xrntube": "channels",
     "xrnhome": "items",
     "xrnwal": "bills",
-    "xrninsta": "songs",
+    "xrnins": "songs",
     "xrnimg": "items",
     "xrnnote": "files",
+    "xrnmail": "threads",
+    "xrnmark": "bookmarks",
+    "xrnmoni": "files",
+    "xrndrop": "files",
+    "xrndocs": "files",
+    "xrncards": "answers",
     "xrnhub": "events",
     "xrnfit": "readings",
 }
 
 
 # Apps whose data the hub must not open, counted by their files instead: every note, task, folder and
-# attachment xrnnote holds is ciphertext, so its files' number, sizes and times are all there is.
-BY_FILES = {"xrnnote"}
+# attachment xrnnote holds is ciphertext, so its files' number, sizes and times are all there is; and
+# xrnmoni holds a child's screen time, which is theirs and their parent's dashboard's to read; and
+# xrndrop's drops are sealed, and gone once the other device has them; and xrndocs's papers are sealed.
+BY_FILES = {"xrnnote", "xrnmoni", "xrndrop", "xrndocs"}
+# Services that keep one store for everyone straight in their data folder, not one per user under
+# data/users/, and the folders in it that hold what they hand out rather than anyone's data. xrnins
+# has one person's list; xrnmoni one database, its own users *file* (data/users), and the agents'
+# installers in downloads/, which count as its program's files, as another service's update/ does.
+SHARED_DATA = {"xrnins": (), "xrnmoni": ("downloads",)}
+# The databases the laptop's backup copies with SQLite's own backup before it packs the server up
+# (home-server's homeserver-check), each under its service's folder, a * for each user. The copy
+# goes beside it: <name>.backup.sqlite, or xrnmoni's <name>.backup.db.
+DATABASES = (
+    ("xrnloop", "data/users/*/loop.sqlite"),
+    ("xrnhub", "data/users/*/hub.sqlite"),
+    ("xrnins", "data/xrnins.sqlite"),
+    ("xrnimg", "data/users/*/photos.sqlite"),
+    ("xrnnote", "data/users/*/notes.sqlite"),
+    ("xrnmoni", "data/xrnmoni.db"),
+    ("xrndocs", "data/users/*/docs.sqlite"),
+    ("xrncards", "data/users/*/cards.sqlite"),
+)
+
+
+def backup_copy(path):
+    """Where the laptop leaves [path]'s copy, as homeserver-check names it."""
+    return path[:-7] + ".backup.sqlite" if path.endswith(".sqlite") else path[:-3] + ".backup.db"
 
 
 def photo_items(home, user):
     """When each of a user's xrnimg items arrived (ms), trash left out, read from its database
     read-only; nothing when there is none or it can't be read."""
-    path = os.path.join(home_folder(home, "xrnimg-sync"), "data", "users", user, "photos.sqlite")
+    path = os.path.join(home, "xrnimg-sync", "data", "users", user, "photos.sqlite")
     if not os.path.isfile(path):
         return []
     try:
@@ -57,6 +88,42 @@ def photo_items(home, user):
             db.close()
     except sqlite3.Error:
         return []
+
+
+def card_answers(home, user):
+    """[(local day, answers)] of a user's flashcards, from the `days` table xrncards keeps for the hub;
+    nothing when there is none or it can't be read."""
+    path = os.path.join(home, "xrncards-sync", "data", "users", user, "cards.sqlite")
+    if not os.path.isfile(path):
+        return []
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            return [(day, count) for day, count in db.execute("SELECT day, answered FROM days") if isinstance(count, int)]
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+
+
+def mail_threads(src):
+    """How many threads xrnmail's devices share a snooze, reminder or pin for. Its document holds
+    settings and those choices, never mail; nothing when there's none or it can't be read."""
+    doc = src.cached_json(src.path("xrnmail", "state.json"))
+    data = doc.get("data") if isinstance(doc, dict) else None
+    threads = data.get("threads") if isinstance(data, dict) else None
+    return len(threads) if isinstance(threads, dict) else 0
+
+
+def bookmarks(src):
+    """How many bookmarks xrnmark's browsers share: its tree's nodes that are bookmarks, not folders
+    or separators. Nothing when there's none or it can't be read."""
+    doc = src.cached_json(src.path("xrnmark", "bookmarks.json"))
+    data = doc.get("data") if isinstance(doc, dict) else None
+    nodes = data.get("nodes") if isinstance(data, dict) else None
+    if not isinstance(nodes, dict):
+        return 0
+    return sum(1 for node in nodes.values() if isinstance(node, dict) and node.get("kind") == "bookmark")
 
 
 def on_disk(stat):
@@ -105,16 +172,17 @@ class Inventory:
     def data_root(self, service):
         if service.folder == "radicale":
             return os.path.join(self.home, "radicale", "collections") + os.sep
-        if service.folder == "xrninsta":  # one person's list, not kept per user
-            return os.path.join(self.home, "xrninsta", "data") + os.sep
-        return os.path.join(home_folder(self.home, service.folder), "data", "users") + os.sep
+        if service.folder in SHARED_DATA:  # one store, not kept per user
+            return os.path.join(self.home, service.folder, "data") + os.sep
+        return os.path.join(self.home, service.folder, "data", "users") + os.sep
 
     def measure(self, service, fed):
         """What one app's folder holds, counting calendar files into `fed` by the day they changed."""
         root = self.data_root(service)
+        handed_out = tuple(root + name + os.sep for name in SHARED_DATA.get(service.folder, ()))
         found = {"bytes": 0, "extra": 0, "files": 0, "events": 0}
-        for path, st in walk(home_folder(self.home, service.folder)):
-            if not path.startswith(root) or CALENDAR_CACHE in path:
+        for path, st in walk(os.path.join(self.home, service.folder)):
+            if not path.startswith(root) or CALENDAR_CACHE in path or path.startswith(handed_out):
                 found["extra"] += on_disk(st)
                 continue
             found["bytes"] += on_disk(st)
@@ -157,9 +225,9 @@ class Inventory:
         for user in self.users():
             src = self.source_of(user)
             _, entries, _ = src.habits()
-            counts["xrnloops"] += sum(len(per) for per in entries.values())
+            counts["xrnloop"] += sum(len(per) for per in entries.values())
             for stamp in src.entry_times.values():
-                came_in("xrnloops", stamp / 1000)
+                came_in("xrnloop", stamp / 1000)
             reports = self.rule_reports(src.path("xrnrule", "events.jsonl"))
             counts["xrnrule"] += sum(reports.values())
             for day, count in reports.items():
@@ -173,15 +241,21 @@ class Inventory:
                     came_in("xrnwal", at / 1000)
             counts["xrnhome"] += len(src.inventory())
             counts["xrntube"] += src.channel_count()
+            counts["xrnmail"] += mail_threads(src)
+            counts["xrnmark"] += bookmarks(src)
         for user in self.users():
             for created in photo_items(self.home, user):
                 counts["xrnimg"] += 1
                 came_in("xrnimg", created / 1000)
+            for day, answered in card_answers(self.home, user):
+                counts["xrncards"] += answered
+                if day in fed:
+                    fed[day]["xrncards"] += answered
         songs, _ = insta_songs(self.home)
-        counts["xrninsta"] += len(songs)
+        counts["xrnins"] += len(songs)
         for song in songs:
             if isinstance(song.get("added"), (int, float)):
-                came_in("xrninsta", song["added"] / 1000)
+                came_in("xrnins", song["added"] / 1000)
         if self.log:
             first = min(fed, default=None)
             since = datetime.fromisoformat(first).timestamp() * 1000 if first else 0
@@ -205,10 +279,26 @@ class Inventory:
                 inside += took
         return total, inside
 
+    def backups(self):
+        """Each database the laptop backs up, with when its copy here was made (None: never), so
+        one that stopped shows while the others carry on. Only file times are read."""
+        found = []
+        for name, pattern in DATABASES:
+            folder = os.path.join(self.home, BY_NAME[name].folder)
+            for path in sorted(glob.glob(os.path.join(folder, *pattern.split("/")))):
+                try:
+                    at = os.path.getmtime(backup_copy(path))
+                except OSError:
+                    at = None
+                user = os.path.basename(os.path.dirname(path)) if "*" in pattern else None
+                found.append({"name": name, "user": user, "at": at})
+        return found
+
     def backup(self):
         """The newest backup copy the laptop has made here: it leaves one beside each database."""
         found = glob.glob(os.path.join(self.home, "*", "data", "users", "*", "*.backup.sqlite"))
-        found += glob.glob(os.path.join(self.home, "*", "data", "*.backup.sqlite"))  # xrninsta's
+        found += glob.glob(os.path.join(self.home, "*", "data", "*.backup.sqlite"))  # xrnins'
+        found += glob.glob(os.path.join(self.home, "*", "data", "*.backup.db"))  # xrnmoni's
         stamps = []
         for path in found:
             try:
@@ -249,4 +339,5 @@ class Inventory:
             }},
             "logs": self.logs(),
             "backup": self.backup(),
+            "backups": self.backups(),
         }

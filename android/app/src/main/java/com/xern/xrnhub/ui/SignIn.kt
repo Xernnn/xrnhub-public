@@ -61,7 +61,7 @@ fun SignIn() {
         }
     }
 
-    SignInBody(address, { address = it }, user, { user = it }, secret, { secret = it }, waiting, problem, ready, ::send)
+    SignInBody(address, { address = it }, user, { user = it }, secret, { secret = it }, waiting, problem ?: model.notice, ready, ::send)
 }
 
 /** The sign-in page from its fields, so a preview can draw it. */

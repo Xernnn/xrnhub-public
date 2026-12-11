@@ -67,7 +67,7 @@ export function openDay(iso, { first, last, onClose }) {
       fill(scoreBox, scoreRing(now.done, now.total));
     };
     tally();
-    const grid = habitGrid(rows, doc.day, { onChange: tally, onStale: () => load() });
+    const grid = habitGrid(rows, doc.day, { writeTo: doc.habits.writeTo, onChange: tally, onStale: () => load() });
     fill(body,
       rows.length > 0 && grid.el,
       doc.calendar.items.length > 0 && h("section", null, h("h3", null, "On the calendar"), agendaRows(doc.calendar.items)),

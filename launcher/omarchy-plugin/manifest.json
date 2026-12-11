@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "@USER@.xrnsearch",
+  "name": "xrnsearch",
+  "version": "1.0.0",
+  "author": "@USER@",
+  "description": "One box over every xrn app's data, and this laptop's mail.",
+  "kinds": ["overlay"],
+  "entryPoints": { "overlay": "Search.qml" }
+}

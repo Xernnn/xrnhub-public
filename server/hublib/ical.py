@@ -382,3 +382,58 @@ def occurrences(event, first, last):
             continue
         found.append((lo, hi))
     return found
+
+
+LOOK_AHEAD = timedelta(days=9 * 366)  # how far past today (or a series' start) its next time is looked for
+
+
+def coming(event, now):
+    """(start, end) in local time of the time [event] is on next after [now] (a naive local datetime), or is
+    on at the moment; its last one when it's over, and None for a series with every time called off.
+
+    What occurrences() does for a range of days, without placing every time since the series began."""
+    start, span = event["start"], event["span"]
+    timed = isinstance(start, datetime)
+
+    def placed(slot):
+        try:
+            lo = to_local(slot)
+            return lo, (to_local(slot + span) if timed else lo + span)
+        except (ValueError, OverflowError):  # too near year 1 or 9999 to place on this clock
+            return None
+
+    if not event.get("rrule"):
+        return placed(start)
+    rule = event["rrule"]
+    cut = until_moment(rule) if timed else None  # as in occurrences()
+    if cut:
+        rule = {k: v for k, v in rule.items() if k != "UNTIL"}
+    first = start.date() if timed else start
+
+    def slot_on(day):
+        return start.replace(year=day.year, month=day.month, day=day.day) if timed else day
+
+    def on(day):
+        slot = slot_on(day)
+        return None if key_of(slot) in event["exdates"] else placed(slot)
+
+    gone = []  # the days passed over, for the last of them that was on
+    over = now.date() - span - timedelta(days=2)  # a zone can move a time by a day either way
+    try:
+        for day in rule_dates(first, rule, max(now.date(), first) + LOOK_AHEAD):
+            if cut:
+                slot = slot_on(day)
+                if (slot if slot.tzinfo else slot.astimezone()) > cut:
+                    break
+            if day >= over:
+                found = on(day)
+                if found and (found[1] > now or found[0] >= now):
+                    return found
+            gone.append(day)
+    except (ValueError, OverflowError):  # the rule stepped past the last year there is
+        pass
+    for day in reversed(gone):
+        found = on(day)
+        if found:
+            return found
+    return None

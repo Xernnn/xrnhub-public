@@ -40,7 +40,7 @@ class LanesTest {
                 Incident("gap", "", 100.0, 200.0), Incident("down", "xrnrule", 300.0, 900.0), Incident("reboot", "", 400.0, 450.0),
                 Incident("restart", "calendar", 500.0, 500.0), Incident("down", "xrnrule", 1000.0, null), Incident("gap", "monitor", 50.0, 60.0),
             ),
-            listOf("xrnloops", "xrnrule", "calendar"),
+            listOf("xrnloop", "xrnrule", "calendar"),
         )
         assertEquals(listOf("xrnrule", "calendar", null, null), lanes.map { it.name })
         assertEquals(listOf(null, null, "Phone", "Monitor"), lanes.map { it.place })
@@ -55,12 +55,12 @@ class LanesTest {
         val now = 1_800_000_000_000.0
         val feed = listOf(
             FeedRow(now - 60_000, "xrnrule", "GET", "/sync", 200, "203.0.113.9"),
-            FeedRow(now - 30_000, "xrnloops", "POST", "/changes", 401, "198.51.100.7"),
-            FeedRow(now - 20_000, "xrnloops", "GET", "/changes", 304, poll = true),
+            FeedRow(now - 30_000, "xrnloop", "POST", "/changes", 401, "198.51.100.7"),
+            FeedRow(now - 20_000, "xrnloop", "GET", "/changes", 304, poll = true),
             FeedRow(now - 20 * 60_000, "xrnrule", "GET", "/old", 500),
         )
         val lanes = feedLanes(feed, now, withTimers = false)
-        assertEquals(listOf("xrnloops", "xrnrule"), lanes.map { it.name })
+        assertEquals(listOf("xrnloop", "xrnrule"), lanes.map { it.name })
         assertEquals(listOf("s4"), lanes[0].marks.map { it.kind })
         assertEquals("POST /changes", lanes[0].marks[0].title)
         assertEquals("198.51.100.7", lanes[0].marks[0].words.last())

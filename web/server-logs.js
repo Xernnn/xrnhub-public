@@ -2,12 +2,11 @@
 // the newest lines. Requests answered 2xx or 3xx stay out unless asked for: Traffic counts those.
 // Query strings never reach this page.
 
-import { LEVEL_COLORS, SERVICE_ORDER, bucketLabels, chartCard, serviceSeries, stackChart } from "./charts.js";
+import { LEVEL_COLORS, LOG_SERVICES, SERVICE_ORDER, bucketLabels, chartCard, serviceSeries, stackChart } from "./charts.js";
 import { fill, getJson, h } from "./dom.js";
 import { rangeRow, serviceLogo } from "./serverkit.js";
 import { logLine, messageRows } from "./server-services.js";
 
-const SERVICES = ["calendar", "xrnhub", "xrnfit", "xrnloops", "xrnrule", "xrntube", "xrnhome", "xrnwal", "xrninsta", "ssh"];
 const RANGES = [["24h", "24h"], ["7d", "7d"], ["30d", "30d"]];
 const LEVELS = [["info", "All"], ["warn", "Warnings"], ["error", "Errors"]];
 const TYPE_PAUSE_MS = 300;
@@ -22,7 +21,7 @@ export function logsPage(box, _shared, picked) {
   let asked = 0;
   const ranges = h("div");
   // Which service, by its tile; the tile carries the name for screen readers.
-  const service = { value: SERVICES.includes(picked) ? picked : "" };
+  const service = { value: LOG_SERVICES.includes(picked) ? picked : "" };
   const services = h("div", { class: "ranges tiles-row", role: "group", "aria-label": "Service" });
   const byLevel = stackChart({ label: "Lines logged by level", format: (v) => Math.round(v).toLocaleString() });
   const byService = stackChart({ label: "Warnings and errors by service", format: (v) => Math.round(v).toLocaleString() });
@@ -63,7 +62,7 @@ export function logsPage(box, _shared, picked) {
       drawRanges();
       refresh().catch(() => {});
     }), services));
-    fill(services, [["", "All"], ...SERVICES.map((name) => [name, serviceLogo(name, true)])].map(([name, face]) => h("button", {
+    fill(services, [["", "All"], ...LOG_SERVICES.map((name) => [name, serviceLogo(name, true)])].map(([name, face]) => h("button", {
       type: "button",
       "aria-pressed": String(service.value === name),
       onclick: () => {
@@ -95,7 +94,7 @@ export function logsPage(box, _shared, picked) {
       { name: "Warnings", values: stats.levels.warn, color: LEVEL_COLORS.warn },
       { name: "Other", values: stats.levels.info, color: LEVEL_COLORS.info },
     ] });
-    const named = [...SERVICE_ORDER, "ssh"].filter((n) => n in stats.services);
+    const named = [...SERVICE_ORDER, ...LOG_SERVICES.filter((n) => !SERVICE_ORDER.includes(n))].filter((n) => n in stats.services);
     byService.update({ ...labels, series: named.map((name) => serviceSeries(name,
       stats.at.map((_, i) => stats.services[name].warn[i] + stats.services[name].error[i]))) });
     fill(groups, messageRows(stats.groups, { withService: !only }));

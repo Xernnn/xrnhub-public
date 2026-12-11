@@ -1,6 +1,7 @@
 'use strict'
 // The sidebar's only way to the app: a few named calls, and news of changes. The server's pages
-// get no preload at all, so nothing they run can reach these.
+// get no preload at all (the hub's, with the mail helper installed, has hub-preload.js's one call), so
+// nothing they run can reach these.
 
 const { contextBridge, ipcRenderer } = require('electron')
 

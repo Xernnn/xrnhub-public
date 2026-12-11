@@ -67,7 +67,7 @@ function tiles(doc) {
       label: "Habits",
       value: trend ? `${trend.thisWeek}%` : "–",
       delta: trend && delta(trend.thisWeek, trend.lastWeek, { title: "Against the week before" }),
-      color: "var(--svc-xrnloops)",
+      color: "var(--svc-xrnloop)",
       viz: bars(weeks, {
         label: "Habits done a week",
         tip: (i) => [weekSpan(doc.day, weeks.length - 1 - i), [[weeks[i] == null ? "–" : `${weeks[i]}%`, "done"]]],
@@ -96,6 +96,22 @@ function tiles(doc) {
       delta: delta(now && Math.round(now), before && Math.round(before), { format: span, title: "Against the week before" }),
       color: "var(--svc-xrnfit)",
       viz: bars(values, { label: "Sleep a night", tip: (i) => [dayShort(body.days[i].date), [[values[i] == null ? "–" : span(values[i]), "asleep"]]] }),
+    }));
+  }
+  const screen = screenDays(doc.screen);
+  if (screen) {
+    const [now, before] = weekAverages(screen, "total", false);
+    const values = screen.map((d) => d.total);
+    found.push(tile({
+      label: "Screen",
+      value: now == null ? "–" : span(now),
+      unit: "a day",
+      delta: delta(now && Math.round(now), before && Math.round(before), { upIsGood: false, format: span, title: "Against the week before" }),
+      color: "var(--svc-xrnrule)",
+      viz: bars(values, {
+        label: "Screen time a day",
+        tip: (i) => [dayShort(screen[i].date), doc.screen.devices.map((d) => [span(d.ms[i] / MINUTE), deviceName(d.device)])],
+      }),
     }));
   }
   const stopped = t.weeks ?? [];
@@ -355,7 +371,62 @@ function temptationsCard(doc) {
     h("div", { class: "x-axis four" }, [0, 6, 12, 18].map((n) => h("span", null, `${n}:00`))));
 }
 
+// ---- screen time -------------------------------------------------------------------------------
+
+const MINUTE = 60_000;
+const deviceName = (device) => ({ phone: "Phone", laptop: "Laptop" })[device] ?? device;
+
+/** Screen time a day, in minutes: [{date, total, <device>…}], oldest first; null without any. */
+function screenDays(screen) {
+  if (!screen) return null;
+  return screen.devices[0].ms.map((_, i) => {
+    const day = { date: addDays(screen.first, i), total: 0 };
+    for (const d of screen.devices) {
+      day[d.device] = d.ms[i] ? d.ms[i] / MINUTE : null; // a day the device sent nothing is no bar
+      day.total += d.ms[i] / MINUTE;
+    }
+    return day;
+  });
+}
+
+function screenRank(rows, name) {
+  const most = Math.max(...rows.map((r) => r.ms), 1);
+  return h("div", { class: "ranked screen-rank" }, rows.map((r) => h("div", { class: "rank" },
+    h("span", { class: "clip" }, name(r)),
+    h("div", { class: "rank-bar" }, h("i", { style: { width: `${(r.ms / most) * 100}%` } })),
+    h("b", null, span(r.ms / MINUTE)))));
+}
+
+function screenCard(doc) {
+  const screen = doc.screen;
+  const days = screenDays(screen);
+  if (!days) return null;
+  const earliest = addDays(doc.day, -398);
+  const [all] = weekAverages(days, "total", false);
+  const week = (key) => days.slice(-1 - WEEK, -1).reduce((sum, d) => sum + (d[key] ?? 0), 0);
+  const twoDevices = screen.devices.length > 1;
+  const row = { form: "amount", tip: (v, today) => `${span(v)}${today ? " so far" : ""}` };
+  const list = (title, rows, name) => rows.length > 0 && h("div", null, h("h3", null, title), screenRank(rows, name));
+  const chart = h("div", { class: "screen" },
+    h("div", { class: "body-head", "aria-hidden": "true" }, h("span", null, "A day"), h("span", null, "Week")),
+    screen.devices.map((d) => h("div", { class: "body-row" },
+      h("span", { class: "body-name" }, deviceName(d.device)),
+      bodyStrip({ ...row, key: d.device, label: deviceName(d.device) }, days, doc.day, earliest),
+      h("span", { class: "body-num" }, span(week(d.device) / WEEK)),
+      h("span", { class: "body-num strong" }, span(week(d.device))))),
+    h("div", { class: "screen-lists" },
+      list("Apps", screen.apps, (a) => [a.name, twoDevices && h("small", null, ` ${deviceName(a.device)}`)]),
+      list("Sites", screen.sites, (x) => x.host)));
+  return tableCard("Screen time", all != null && h("span", { class: "side" }, `${span(all)} a day`), chart, () => table(
+    ["Day", ...screen.devices.map((d) => deviceName(d.device)), ...(twoDevices ? ["Total"] : [])],
+    [...days].reverse().map((d) => [dayPlain(d.date), ...screen.devices.map((x) => (d[x.device] == null ? "–" : span(d[x.device]))),
+      ...(twoDevices ? [span(d.total)] : [])])));
+}
+
 // ---- money -------------------------------------------------------------------------------------
+
+/** "+A$100" or "−A$100": what rollover carried into the month. */
+const signed = (cents, currency) => `${cents < 0 ? "−" : "+"}${money(Math.abs(cents), currency)}`;
 
 function spendingCard(doc) {
   const m = doc.money;
@@ -363,11 +434,12 @@ function spendingCard(doc) {
   const done = m.months.slice(0, -1).filter((x) => x.spentCents || x.outsideCents);
   const avg = average(done.map((x) => x.spentCents));
   const chart = h("div", null,
-    monthColumns(m.months, { budget: m.budgetCents, currency: m.currency }),
+    // The line is the amount set, every month's; rollover's carry is this month's alone.
+    monthColumns(m.months, { budget: m.setCents ?? m.budgetCents, currency: m.currency }),
     h("div", { class: "legend" },
       h("span", null, h("i", { class: "key money-in" }), "Budget"),
       m.months.some((x) => x.outsideCents) && h("span", null, h("i", { class: "key money-out" }), "Outside"),
-      m.budgetCents != null && h("span", null, h("i", { class: "key money-line" }), money(m.budgetCents, m.currency))));
+      (m.setCents ?? m.budgetCents) != null && h("span", null, h("i", { class: "key money-line" }), money(m.setCents ?? m.budgetCents, m.currency))));
   return tableCard("Spending", avg != null && h("span", { class: "side" }, `${money(Math.round(avg), m.currency)} a month`), chart,
     () => table(["Month", "Budget", "Outside", "In"], [...m.months].reverse().map((x) => [
       new Date(`${x.first}T12:00`).toLocaleDateString(undefined, { month: "short", year: "numeric" }),
@@ -380,11 +452,15 @@ function monthCard(doc) {
   if (!m) return null;
   const now = m.months[m.months.length - 1];
   const left = m.budgetCents != null ? m.budgetCents - now.spentCents : null;
-  const used = m.budgetCents ? now.spentCents / m.budgetCents : null;
+  // A budget an overspend carried to nothing or less is all spent, as on xrnwal's widgets.
+  const used = m.budgetCents == null ? null : m.budgetCents > 0 ? now.spentCents / m.budgetCents
+    : now.spentCents > 0 || m.budgetCents < 0 ? 2 : 0;
   const most = Math.max(...m.categories.map((c) => c.cents), 1);
   return card("This month", h("span", { class: "side" }, `${dayPlain(now.first)} – ${dayPlain(now.last)}`),
     h("div", { class: "money-figures" },
       h("div", null, h("div", { class: "dt-label" }, "Spent"), h("div", { class: "dt-value" }, money(now.spentCents, m.currency))),
+      m.carriedCents ? h("div", null, h("div", { class: "dt-label" }, "Carried"),
+        h("div", { class: `dt-value${m.carriedCents < 0 ? " warn" : ""}` }, signed(m.carriedCents, m.currency))) : null,
       left != null && h("div", null, h("div", { class: "dt-label" }, left < 0 ? "Over" : "Left"),
         h("div", { class: `dt-value${left < 0 ? " warn" : ""}` }, money(Math.abs(left), m.currency))),
       now.outsideCents > 0 && h("div", null, h("div", { class: "dt-label" }, "Outside"), h("div", { class: "dt-value" }, money(now.outsideCents, m.currency))),
@@ -406,6 +482,7 @@ function draw(view, doc) {
       tiles(doc),
       yearCard(doc),
       h("div", { class: "rv-row" }, habitsCard(doc), bodyCard(doc)),
+      screenCard(doc),
       h("div", { class: "rv-row" }, hoursCard(doc), temptationsCard(doc)),
       h("div", { class: "rv-row" }, spendingCard(doc), monthCard(doc))));
 }

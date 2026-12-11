@@ -10,9 +10,13 @@ the rest of the day is kept. A card's Turn off saves the rule with "on": false.
      "when": [{"is": "event_soon", "match": "exam", "hours": 48}]}
 
 All of a rule's conditions must hold. `evaluate` is pure: it takes the facts of the moment.
+
+The starter rules are what a user with no saved rules gets. One added later (`not-weighed`) also
+joins a list saved before it existed, once: the saved file says which starters it has been offered
+(`offered`), and a file from before that field had the first six.
 """
 import re
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
 CONDITIONS = {
     "event_soon": {"match": str, "hours": int},
@@ -24,6 +28,7 @@ CONDITIONS = {
     "expiring": {"days": int},
     "blocked_over": {"count": int},
     "after": {"time": str},
+    "not_weighed": {"after": str},
 }
 PERIODS = ("day", "month")
 RULE_ID = re.compile(r"[a-z0-9-]{1,40}")
@@ -100,7 +105,40 @@ def starter_rules():
          "when": [{"is": "spent_over", "amount": 100, "per": "day"}]},
         {"id": "shopping-pile", "name": "Shopping piling up", "on": True,
          "when": [{"is": "shopping_over", "count": 5}]},
+        # ⚖️ closes to X at the day's end without a weighing (xrnloop's auto ticks): this says so
+        # while there's still time.
+        {"id": "not-weighed", "name": "Not weighed yet", "on": True,
+         "when": [{"is": "not_weighed", "after": "20:00"}]},
     ]
+
+
+# The starters a saved list without `offered` has already seen: those of the first version.
+FIRST_STARTERS = ("deadline-soon", "exam-soon", "late-habits", "tempted", "big-spend", "shopping-pile")
+
+
+def starter_ids():
+    return [r["id"] for r in starter_rules()]
+
+
+def with_new_starters(saved, offered):
+    """[saved] with each starter it hasn't been offered yet put at the end, unless a rule of its own
+    has that id. One the user then deletes stays deleted: the next save marks every starter offered."""
+    have = {r["id"] for r in saved}
+    seen = set(offered)
+    extra = [r for r in starter_rules() if r["id"] not in seen and r["id"] not in have]
+    return saved + extra if len(saved) + len(extra) <= MAX_RULES else saved
+
+
+def weighed_today(today):
+    """Whether a weighing came in during the page's habit day, from its start hour to the next day's
+    (as xrnloop's server ticks ⚖️); None when nothing was ever weighed."""
+    weight = (today.get("health") or {}).get("weight")
+    if not weight:
+        return None
+    day = date.fromisoformat(today["day"])
+    lo = datetime(day.year, day.month, day.day, today.get("dayStartHour", 0))
+    hi = lo + timedelta(days=1)
+    return lo.timestamp() * 1000 <= weight["at"] < hi.timestamp() * 1000
 
 
 def facts(today, soon, now):
@@ -120,11 +158,18 @@ def facts(today, soon, now):
         "shopping": len(home.get("shopping") or []),
         "expiring": home.get("expiring") or [],
         "hits": today["blocks"]["hits"],
+        "start_hour": today.get("dayStartHour", 0),
+        "weighed": weighed_today(today),
     }
 
 
-def past(now, hhmm):
+def past(now, hhmm, start_hour=0):
+    """Whether [hhmm] has come. Between midnight and [start_hour] it's still the habit day before, so
+    a time from its start hour on (20:00) came last evening and has; an earlier one (00:00, 01:00)
+    reads off the clock, as all day."""
     hour, minute = map(int, hhmm.split(":"))
+    if now.hour < start_hour <= hour:
+        return True
     return now.hour * 60 + now.minute >= hour * 60 + minute
 
 
@@ -149,7 +194,7 @@ def check(cond, f):
         return False, ""
     if kind == "habits_open":
         left = f["habits_total"] - f["habits_done"]
-        return past(now, cond["after"]) and left >= cond["atLeast"], f"{left} open"
+        return past(now, cond["after"], f.get("start_hour", 0)) and left >= cond["atLeast"], f"{left} open"
     if kind == "habits_done":
         total = f["habits_total"]
         share = 100 * f["habits_done"] / total if total else 0
@@ -165,7 +210,11 @@ def check(cond, f):
     if kind == "blocked_over":
         return f["hits"] >= cond["count"], f"{f['hits']} blocked"
     if kind == "after":
-        return past(now, cond["time"]), cond["time"]
+        return past(now, cond["time"], f.get("start_hour", 0)), cond["time"]
+    if kind == "not_weighed":
+        # Someone who has never weighed in isn't told every evening.
+        start = f.get("start_hour", 0)
+        return f.get("weighed") is False and past(now, cond["after"], start), f"closes {start:02d}:00"
     return False, ""
 
 

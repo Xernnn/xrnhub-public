@@ -3,11 +3,16 @@ name: Android
 # Only when the app changes: a cold Gradle run takes about five minutes, and the
 # server's tests (ci.yml) don't need it.
 on:
-  push:
-    branches: [main]
-    paths: ["android/**", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", "tests/search_cases.json", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+# Once per PR (no second run on the merge to the main branch), and a newer push to a PR cancels
+# its older run: private repos get 2,000 free Actions minutes a month, and the November sweeps
+# used them up. Run it on the main branch by hand with "Run workflow" (workflow_dispatch).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Read-only: CI checks code and needs to change nothing on the repository.
 permissions:

@@ -57,6 +57,11 @@ import com.xern.xrnhub.data.PathRow
 import com.xern.xrnhub.data.Point
 import com.xern.xrnhub.data.ProcessRow
 import com.xern.xrnhub.data.ReviewDoc
+import com.xern.xrnhub.data.Screen
+import com.xern.xrnhub.data.ScreenApp
+import com.xern.xrnhub.data.ScreenDevice
+import com.xern.xrnhub.data.ScreenSite
+import com.xern.xrnhub.data.ScreenWeek
 import com.xern.xrnhub.data.Runway
 import com.xern.xrnhub.data.SecurityDoc
 import com.xern.xrnhub.data.ServiceRow
@@ -95,7 +100,7 @@ internal object Fake {
     fun wave(n: Int, base: Double, swing: Double, phase: Double = 0.0): List<Double?> =
         List(n) { i -> (base + swing * sin(i / 7.0 + phase) + swing * 0.4 * sin(i / 2.3 + phase * 2)).coerceAtLeast(0.0) }
 
-    val names = listOf("calendar", "xrnloops", "xrnrule", "xrntube", "xrnhome", "xrnwal", "xrninsta", "xrnhub")
+    val names = listOf("calendar", "xrnloop", "xrnrule", "xrntube", "xrnhome", "xrnwal", "xrnins", "xrnhub")
 
     val services = names.mapIndexed { i, name ->
         ServiceRow(
@@ -116,7 +121,7 @@ internal object Fake {
 
     /** Fifteen minutes of requests: mostly answered, a few unchanged, two refused, one failed. */
     val feed = List(60) { i ->
-        val service = listOf("xrnloops", "xrnrule", "xrnfit", "xrnhub", "calendar", "xrnwal")[(i * 7) % 6]
+        val service = listOf("xrnloop", "xrnrule", "xrnfit", "xrnhub", "calendar", "xrnwal")[(i * 7) % 6]
         val status = when {
             i == 17 || i == 41 -> 401
             i == 29 -> 500
@@ -190,7 +195,7 @@ internal object Fake {
 
     /** The log's figures: lines by level and service, and warnings and errors by message. */
     fun logStats(service: String?): LogStatsDoc {
-        val logged = (service?.let { listOf(it) } ?: listOf("xrnloops", "xrnrule", "xrntube", "xrnhub", "calendar", "ssh"))
+        val logged = (service?.let { listOf(it) } ?: listOf("xrnloop", "xrnrule", "xrntube", "xrnhub", "calendar", "ssh"))
         val services = logged.mapIndexed { i, name ->
             name to mapOf("info" to counts(i + 1, 6.0), "warn" to counts(i + 3, 2.0), "error" to counts(i + 5, 0.6))
         }.toMap()
@@ -198,13 +203,13 @@ internal object Fake {
         val groups = listOf(
             LogGroup("xrntube", "error", "error: upstream timed out", 14.0, nowMs - 600_000.0, "error: upstream timed out after 30s"),
             LogGroup("ssh", "error", "error: kex_exchange_identification", 5.0, nowMs - 3_600_000.0, "error: kex_exchange_identification: read: Connection reset"),
-            LogGroup("xrnloops", "warn", "\"POST /changes\" 409", 23.0, nowMs - 240_000.0, "192.0.2.2 \"POST /changes HTTP/1.1\" 409 -"),
+            LogGroup("xrnloop", "warn", "\"POST /changes\" 409", 23.0, nowMs - 240_000.0, "192.0.2.2 \"POST /changes HTTP/1.1\" 409 -"),
             LogGroup("xrnrule", "warn", "warning: slow query", 11.0, nowMs - 1_200_000.0, "warning: slow query took 1.2s"),
             LogGroup("calendar", "warn", "\"PROPFIND /\" 401", 9.0, nowMs - 5_400_000.0, "198.51.100.7 \"PROPFIND / HTTP/1.1\" 401 -"),
             LogGroup("xrnhub", "warn", "warning: phone sample late", 6.0, nowMs - 7_200_000.0, "warning: phone sample late by 41s"),
             LogGroup("xrntube", "warn", "\"GET /state\" 404", 4.0, nowMs - 9_000_000.0, "198.51.100.200 \"GET /state HTTP/1.1\" 404 -"),
             LogGroup("xrnrule", "warn", "warning: report retried", 3.0, nowMs - 20_000_000.0, "warning: report retried"),
-            LogGroup("xrnloops", "warn", "warning: habit sync behind", 2.0, nowMs - 30_000_000.0, "warning: habit sync behind by 2 versions"),
+            LogGroup("xrnloop", "warn", "warning: habit sync behind", 2.0, nowMs - 30_000_000.0, "warning: habit sync behind by 2 versions"),
             LogGroup("calendar", "warn", "warning: slow PROPFIND", 1.0, nowMs - 40_000_000.0, "warning: slow PROPFIND took 2.1s"),
         ).filter { service == null || it.service == service }
         return LogStatsDoc(BUCKET, stamps, levels, services, groups)
@@ -218,7 +223,7 @@ internal object Fake {
     val traffic = TrafficDoc(
         totals = (names + "xrnfit").mapIndexed { i, name -> name to Totals(reqs = 300.0 + i * 140, polls = 200.0 + i * 40, writes = 10.0 + i * 3, refused = if (i == 2) 4.0 else 0.0, errors = if (i == 3) 1.0 else 0.0) }.toMap(),
         paths = listOf(
-            PathRow("xrnloops", "/xrnloops/api/changes", 1840.0), PathRow("xrnrule", "/xrnrule/api/sync", 1210.0),
+            PathRow("xrnloop", "/xrnloop/api/changes", 1840.0), PathRow("xrnrule", "/xrnrule/api/sync", 1210.0),
             PathRow("xrnfit", "/xrnhub/api/health", 980.0), PathRow("calendar", "/", 620.0), PathRow("xrnhome", "/xrnhome/api/state", 300.0),
         ),
         clients = listOf(ClientRow("192.0.2.2", 3120.0), ClientRow("192.0.2.3", 1904.0, 4.0), ClientRow("203.0.113.40", 12.0, 12.0)),
@@ -230,13 +235,13 @@ internal object Fake {
     val data = DataDoc(
         at = nowS, total = 412 * MB, extra = 96 * MB, logs = 18 * MB, backup = nowS - 7 * 3600, monitorBytes = 41 * MB,
         apps = listOf(
-            AppRow("xrnwal", 120 * MB, 4210.0, "entries", 1.2 * MB, 64.0), AppRow("xrnloops", 64 * MB, 9600.0, "check-ins", 0.4 * MB, 140.0),
+            AppRow("xrnwal", 120 * MB, 4210.0, "entries", 1.2 * MB, 64.0), AppRow("xrnloop", 64 * MB, 9600.0, "check-ins", 0.4 * MB, 140.0),
             AppRow("calendar", 31 * MB, 1890.0, "events", 0.1 * MB, 12.0), AppRow("xrnfit", 22 * MB, 52_000.0, "readings", 2.1 * MB, 19_000.0),
             AppRow("xrnrule", 8 * MB, 270.0, "reports", 0.0, 13.0),
         ),
-        fed = DailyRecords(days14, mapOf("xrnloops" to wave(14, 20.0, 8.0), "xrnwal" to wave(14, 9.0, 4.0, 1.0), "xrnfit" to wave(14, 2700.0, 900.0, 2.0))),
-        growth = DailyRecords(days14, mapOf("xrnwal" to List(14) { 100 * MB + it * 1.4 * MB }, "xrnloops" to List(14) { 58 * MB + it * 0.5 * MB }, "xrnfit" to List(14) { 4 * MB + it * 1.3 * MB })),
-        daily = DailyTraffic(days14, mapOf("xrnloops" to wave(14, 22.0, 6.0), "xrnwal" to wave(14, 8.0, 3.0, 1.0)), wave(14, 380 * MB, 120 * MB), wave(14, 90 * MB, 40 * MB, 1.0)),
+        fed = DailyRecords(days14, mapOf("xrnloop" to wave(14, 20.0, 8.0), "xrnwal" to wave(14, 9.0, 4.0, 1.0), "xrnfit" to wave(14, 2700.0, 900.0, 2.0))),
+        growth = DailyRecords(days14, mapOf("xrnwal" to List(14) { 100 * MB + it * 1.4 * MB }, "xrnloop" to List(14) { 58 * MB + it * 0.5 * MB }, "xrnfit" to List(14) { 4 * MB + it * 1.3 * MB })),
+        daily = DailyTraffic(days14, mapOf("xrnloop" to wave(14, 22.0, 6.0), "xrnwal" to wave(14, 8.0, 3.0, 1.0)), wave(14, 380 * MB, 120 * MB), wave(14, 90 * MB, 40 * MB, 1.0)),
         disk = Disk(110 * GB, 71 * GB, 39 * GB), network = Network(41 * GB, 9.2 * GB),
         services = services.map { ProcessRow(it.name, it.read, it.written, it.diskWritten, it.since) },
         runway = Runway(5.2 * MB, 13_900.0),
@@ -246,7 +251,7 @@ internal object Fake {
         day = LoginCounts(ok = 2.0, refused = 1.0), week = LoginCounts(ok = 14.0, refused = 6.0),
         logins = listOf(
             LoginRow(nowMs - 3_600_000.0, "xrnhub", true, "owner", "192.0.2.2"),
-            LoginRow(nowMs - 5_400_000.0, "xrnloops", false, "admin", "203.0.113.40", 3),
+            LoginRow(nowMs - 5_400_000.0, "xrnloop", false, "admin", "203.0.113.40", 3),
             LoginRow(nowMs - 2 * DAY_S * 1000, "calendar", true, "owner", "192.0.2.3"),
         ),
         refused = listOf(PathRow("xrnhub", "/xrnhub/api/session", 9.0, 401), PathRow("calendar", "/.well-known/caldav", 4.0, 404)),
@@ -256,10 +261,11 @@ internal object Fake {
             Device("laptop", "linux", online = true, direct = true), Device("phone", "android", online = true, relay = "syd"),
             Device("old-tablet", "android", online = false),
         ), ingress = 3),
-        funnel = listOf("/", "/xrnloops", "/xrnrule", "/xrnhub", "/xrnwal"),
+        funnel = listOf("/", "/xrnloop", "/xrnrule", "/xrnhub", "/xrnwal"),
     )
 
     private const val HABIT_DAYS = 30
+    private const val MINUTE_MS = 60_000L
     private fun strip(seed: Int) = List(HABIT_DAYS) { i -> when ((i * 7 + seed * 3) % 9) { 0 -> 0; 1 -> 2; 2 -> null; else -> 1 } }
 
     val review = ReviewDoc(
@@ -281,6 +287,19 @@ internal object Fake {
             "steps" to BodyNumbers(7420.0, 8631.0), "asleep" to BodyNumbers(371.0, 363.0), "resting" to BodyNumbers(62.0, 61.0),
             "weightKg" to BodyNumbers(78.6, 78.4), "spo2" to BodyNumbers(97.0, 97.0), "stress" to BodyNumbers(33.0, 31.0),
         )),
+        screen = Screen(
+            daysAgo(29), ScreenWeek(daysAgo(7), daysAgo(1)),
+            listOf(
+                ScreenDevice("phone", List(30) { i -> if (i % 13 == 5) 0L else (95L + (i * 37) % 80) * MINUTE_MS }),
+                ScreenDevice("laptop", List(30) { i -> if (i % 7 == 6) 0L else (240L + (i * 53) % 150) * MINUTE_MS }),
+            ),
+            listOf(
+                ScreenApp("browser", "Browser", "laptop", 801 * MINUTE_MS), ScreenApp("editor", "Editor", "laptop", 735 * MINUTE_MS),
+                ScreenApp("org.example.chat", "Chat", "phone", 307 * MINUTE_MS), ScreenApp("org.example.video", "Video app", "phone", 214 * MINUTE_MS),
+                ScreenApp("terminal", "Terminal", "laptop", 166 * MINUTE_MS), ScreenApp("org.example.maps", "Maps", "phone", 41 * MINUTE_MS),
+            ),
+            listOf(ScreenSite("video.example", 169 * MINUTE_MS), ScreenSite("docs.example", 159 * MINUTE_MS), ScreenSite("news.example", 76 * MINUTE_MS)),
+        ),
         trend = Trend(74, 69), loggedDays = 27, windowDays = 30,
     )
 

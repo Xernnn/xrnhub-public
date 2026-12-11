@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,12 +50,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xern.xrnhub.R
 import com.xern.xrnhub.data.AppModel
 import com.xern.xrnhub.data.FIT
+import com.xern.xrnhub.data.OemAutostart
+import com.xern.xrnhub.data.backgroundIssues
 import com.xern.xrnhub.data.Watch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -62,7 +67,9 @@ private const val POLL_MS = 3000L
 private const val SERVER = "server"
 private const val REVIEW = "review"
 private const val APPS = "apps"
+private const val SEARCH = "search"
 private const val OVERVIEW = "overview"
+private const val SETTINGS = "settings"
 
 private val SECTIONS = listOf(
     OVERVIEW to "Overview", "services" to "Services", "traffic" to "Traffic",
@@ -111,6 +118,7 @@ private fun Shell() {
 
     BackHandler(tab != SERVER || section != OVERVIEW || service != null) {
         when {
+            tab == SETTINGS -> tab = SERVER
             tab != SERVER -> tab = SERVER
             service != null -> service = null
             else -> section = OVERVIEW
@@ -119,18 +127,30 @@ private fun Shell() {
 
     val live = tab == SERVER && (section in LIVE_SECTIONS)
     LivePolling(live, feed = section == "traffic" && service == null)
+    val model = LocalModel.current
+    // A new keyboard to install, and its words, each time the app comes to the front.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        model.lookAtKeyboard()
+        model.lookAtServiceNames()
+    }
+
+    val context = LocalContext.current
+    val resumes = rememberResumes()
+    // What stops the server checks running with the app closed, as a dot on the menu.
+    val issues = remember(resumes) { backgroundIssues(OemAutostart.enabled(context), OemAutostart.batteryExempt(context)) }
 
     Column(Modifier.fillMaxSize()) {
-        val model = LocalModel.current
-        TopBar(model::signOut)
+        TopBar(model::signOut, attention = issues.isNotEmpty()) { tab = SETTINGS }
         if (tab == SERVER) SectionTabs(section) { go(it, null) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val where = if (tab == SERVER) "$section/${service.orEmpty()}" else tab
             saved.SaveableStateProvider(where) {
                 when {
+                    tab == SETTINGS -> SettingsPage()
                     tab == REVIEW -> ReviewPage()
                     tab == APPS -> AppsPage()
-                    LocalModel.current.ownerOnly -> Waiting("Owner only")
+                    tab == SEARCH -> SearchPage()
+                    LocalModel.current.ownerOnly -> Waiting(LocalModel.current.refusedWords)
                     section == "services" && service == FIT -> FitDetail(go)
                     section == "services" && service != null -> ServiceDetail(service!!, go)
                     section == "services" -> ServicesPage(go)
@@ -142,7 +162,7 @@ private fun Shell() {
                 }
             }
         }
-        BottomBar(tab) { tab = it }
+        BottomBar(tab, appsBadge = model.keyboardOffer != null) { tab = it }
     }
 }
 
@@ -151,7 +171,8 @@ private fun Shell() {
 private fun LivePolling(on: Boolean, feed: Boolean) {
     val model = LocalModel.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(on, feed) {
+    // Keyed on ownerOnly too: a refusal ends the loop, and a new sign-in that lifts it starts it again.
+    LaunchedEffect(on, feed, model.ownerOnly) {
         if (!on) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive && !model.ownerOnly) {
@@ -163,7 +184,7 @@ private fun LivePolling(on: Boolean, feed: Boolean) {
 }
 
 @Composable
-internal fun TopBar(signOut: () -> Unit) {
+internal fun TopBar(signOut: () -> Unit, attention: Boolean = false, openSettings: () -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
     Row(
@@ -178,9 +199,17 @@ internal fun TopBar(signOut: () -> Unit) {
                 sure = false
                 menu = true
             }) {
-                Icon(painterResource(R.drawable.ic_more), "More", tint = colors.muted)
+                if (attention) {
+                    BadgedBox(badge = { Badge(containerColor = colors.warn) }) { Icon(painterResource(R.drawable.ic_more), "More", tint = colors.muted) }
+                } else {
+                    Icon(painterResource(R.drawable.ic_more), "More", tint = colors.muted)
+                }
             }
             DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Settings", style = Type.body, color = if (attention) colors.warn else colors.text) }, {
+                    menu = false
+                    openSettings()
+                })
                 // Two taps: a stray one only turns the item into the question.
                 val label = if (sure) "Confirm sign out" else "Sign out"
                 DropdownMenuItem({ Text(label, style = Type.body, color = if (sure) colors.bad else colors.text) }, {
@@ -219,17 +248,25 @@ private fun SectionTabs(current: String, pick: (String) -> Unit) {
 }
 
 @Composable
-private fun BottomBar(tab: String, pick: (String) -> Unit) {
+private fun BottomBar(tab: String, appsBadge: Boolean, pick: (String) -> Unit) {
     NavigationBar(containerColor = colors.surface) {
         listOf(
             Triple(SERVER, "Server", R.drawable.ic_tab_server),
             Triple(REVIEW, "Review", R.drawable.ic_tab_review),
             Triple(APPS, "Apps", R.drawable.ic_tab_apps),
+            Triple(SEARCH, "Search", R.drawable.ic_tab_search),
         ).forEach { (id, label, icon) ->
             NavigationBarItem(
                 selected = tab == id,
                 onClick = { pick(id) },
-                icon = { Icon(painterResource(icon), null) },
+                icon = {
+                    // A dot on Apps while a keyboard update waits there: no notification.
+                    if (id == APPS && appsBadge) {
+                        BadgedBox(badge = { Badge(containerColor = colors.warn) }) { Icon(painterResource(icon), null) }
+                    } else {
+                        Icon(painterResource(icon), null)
+                    }
+                },
                 label = { Text(label, style = Type.label) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = colors.text,

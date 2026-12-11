@@ -1,4 +1,4 @@
-/* xrnhub: the family's look (xrnloops' web app and xrnrule's pages) on a dashboard.
+/* xrnhub: the family's look (xrnloop's web app and xrnrule's pages) on a dashboard.
    No inline styles anywhere: the CSP forbids them, so the scripts set sizes through CSSOM. */
 
 @font-face { font-family: "MiSans"; src: url("fonts/MiSansLatin-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
@@ -42,16 +42,22 @@
   /* Each service's chart colour is its logo's tile colour (web/apps/), so a line reads as its app.
      Every tile is at least 3:1 on --surface, since its white glyph is. */
   --svc-calendar: #308ffe;
-  --svc-xrnloops: #037200;
+  --svc-xrnloop: #037200;
   --svc-xrnrule: #e86c05;
   --svc-xrnwal: #7b9c17;
-  --svc-xrninsta: #592ac4;
+  --svc-xrnins: #592ac4;
   --svc-xrnfit: #a20129;
   --svc-xrnhome: #6c6104;
   --svc-xrntube: #ff2238;
   --svc-xrnhub: #8b8f9b;
   --svc-xrnnote: #b68a04;
   --svc-xrnimg: #0f889f;
+  --svc-xrnmail: #8f5126;
+  --svc-xrnmark: #ac717a;
+  --svc-xrnmoni: #039b7d;
+  --svc-xrndrop: #de0060;
+  --svc-xrndocs: #b48a6c;
+  --svc-xrncards: #6c6096;
   --svc-system: #52525b;
   --tip: #1b1b1e;
   --on-tip: #f4f4f5;
@@ -88,20 +94,26 @@
     --pair-1: #1098ad;
     --pair-2: #cc5de8;
     /* Lighter steps of the same hue (OKLCH) where the logo colour is too dark for a dark card:
-       the four dark tiles, to just past 3:1. That puts each beside its light partner, so the
+       the five dark tiles, to just past 3:1 (xrnmail's brown too). That puts each beside its light partner, so the
        partner steps up too and the pair stays apart as the tiles are: xrntube above xrnfit,
        xrnnote above xrnhome. xrnhub steps above the system grey it shares the log chart with. */
     --svc-calendar: #308ffe;
-    --svc-xrnloops: #2c8b27;
+    --svc-xrnloop: #2c8b27;
     --svc-xrnrule: #e86c05;
     --svc-xrnwal: #7b9c17;
-    --svc-xrninsta: #7f5df6;
+    --svc-xrnins: #7f5df6;
     --svc-xrnfit: #d54451;
     --svc-xrnhome: #847a29;
     --svc-xrntube: #ff847e;
     --svc-xrnhub: #c0c4d1;
     --svc-xrnnote: #cda02f;
     --svc-xrnimg: #0f889f;
+    --svc-xrnmail: #a5653b;
+    --svc-xrnmark: #ac717a;
+    --svc-xrnmoni: #039b7d;
+    --svc-xrndrop: #ef266d;
+    --svc-xrndocs: #b48a6c;
+    --svc-xrncards: #7b6fa7;
     --svc-system: #a1a1aa;
     --tip: #f4f4f5;
     --on-tip: #1b1b1e;
@@ -530,6 +542,8 @@ button.icon-link { padding: 0; border: 0; background: none; }
 }
 
 .badge.rest { background: var(--surface); color: var(--muted); font-size: 13px; line-height: 1; }
+
+.bolt { width: 11px; height: 11px; fill: currentColor; }
 
 .tick { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -1161,6 +1175,9 @@ a.live-tile { color: inherit; }
 
 .data-row .strong { font-weight: 700; }
 
+.data-row b.warn { color: var(--warn); }
+.data-row b.bad { color: var(--blocked); }
+
 .data-row.faint { color: var(--muted); }
 
 .data-row.failed .strong { color: var(--blocked); }
@@ -1311,7 +1328,7 @@ a.live-tile { color: inherit; }
 
 .dot.late { background: var(--warn); }
 
-.cell-state.late, .service-chip em.late { color: var(--warn); }
+.cell-state.late, .service-chip em.late, .card-when.late { color: var(--warn); }
 
 .service-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
 
@@ -1322,6 +1339,19 @@ a.live-tile { color: inherit; }
 .service-chip em { color: var(--muted); font-size: 12px; font-style: normal; font-weight: 400; }
 
 .service-chip em.out { color: var(--blocked); font-weight: 600; }
+
+/* The laptop's privacy check: a row per check that isn't as set. The words wrap; a path can be long. */
+.card-when { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.laptop-checks { display: grid; gap: 6px; }
+
+.laptop-check { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 14px; }
+
+.laptop-check b { flex: none; font-weight: 600; }
+
+.laptop-check span { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+
+.laptop-check:has(.dot.late) span { color: var(--warn); }
 
 /* ---- the Services list ------------------------------------------------------------------------ */
 
@@ -1639,3 +1669,6 @@ label.field > span { display: block; font-size: 13px; font-weight: 600; color: v
 .signin img { display: block; width: 56px; height: 56px; margin: 0 auto 18px; }
 
 .signin .primary { width: 100%; margin-top: 4px; }
+
+.health-export input { flex: 0 1 170px; }
+.health-export button { min-height: 34px; padding: 0 14px; border-radius: 10px; }

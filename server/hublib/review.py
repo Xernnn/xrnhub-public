@@ -9,8 +9,8 @@ from statistics import mean
 
 from . import health
 from .daybook import (
-    EXPENSE, INCOME, SKIP, accounting_month, base_currency, habit_day, habit_done, habit_state, habit_streak, in_budget,
-    is_daily, ms_of, overall_budget, round_half_up, setting, wallet_bills, wallet_settings,
+    EXPENSE, INCOME, accounting_month, base_currency, habit_day, habit_done, habit_state, habit_streak, in_budget,
+    carried, is_daily, ms_of, streak_skip, overall_budget, round_half_up, setting, wallet_bills, wallet_settings,
 )
 from .sources import parse_day
 
@@ -26,6 +26,9 @@ HEALTH_ROWS = ("steps", "asleep", "resting", "weightKg", "spo2", "stress")
 TREND_WEEKS = 12
 MONEY_MONTHS = 12
 MONEY_CATEGORIES = 6
+SCREEN_TOP = 8  # apps and sites on the screen time card
+SCREEN_MIN_MS = 60_000  # under a minute in the week isn't a row, as on xrnrule's own page
+WEEK = 7
 
 
 def year(rows, today_entry):
@@ -74,7 +77,8 @@ def weekly_habits(rows):
 
 
 def best_run(habit, per_day):
-    """The longest run ever, by the same reading as the streak: a skip passes through."""
+    """The longest run ever, by the same reading as the streak: a skip is a day of it, for any kind of
+    habit."""
     best = run = 0
     last = None
     for key in sorted(per_day):
@@ -85,10 +89,10 @@ def best_run(habit, per_day):
         if last is not None and (day - last).days > 1:
             run = 0
         last = day
-        if habit_done(habit, value):
+        if streak_skip(value) or habit_done(habit, value):
             run += 1
             best = max(best, run)
-        elif not (habit["type"] == 0 and value == SKIP):
+        else:
             run = 0
     return best
 
@@ -111,11 +115,12 @@ def strengths(habits, entries, today):
         done = 0
         for key in keys:
             value = per_day.get(key)
-            if habit_done(h, value):
+            # A skip is marked as one on a number habit too, as the streak beside it reads it.
+            if streak_skip(value):
+                strip.append(SKIPPED)
+            elif habit_done(h, value):
                 strip.append(DONE)
                 done += 1
-            elif h["type"] == 0 and value == SKIP:
-                strip.append(SKIPPED)
             elif value is not None and value >= 0:
                 strip.append(MISSED)
             else:
@@ -235,12 +240,74 @@ def body(db, today):
     return {"first": days[0]["date"], "days": days, "summary": summary}
 
 
+def device_of(name):
+    """A device id as xrnrule's pages read it: "phone…" is the phone, "laptop…" the laptop, any other
+    goes by its own name."""
+    low = name.lower()
+    return "phone" if low.startswith("phone") else "laptop" if low.startswith("laptop") else name
+
+
+def screen(usage, today):
+    """Screen time as xrnrule's devices count it (its usage.json; see sources.rule_usage), over the same
+    30 days as the habit strips: each device's time a day, and the top apps and sites of the last
+    finished week (the seven days to yesterday, as Review's other weeks), an app by its device too.
+    A day's time is its apps' time: a site's is part of its browser's, as xrnrule counts it. The
+    devices name their days by the calendar and the page's are habit days, as for health. None when
+    no device sent any time in the month."""
+    days = usage.get("days") if isinstance(usage, dict) else None
+    names = usage.get("names") if isinstance(usage, dict) and isinstance(usage.get("names"), dict) else {}
+    first = today - timedelta(days=HABIT_DAYS - 1)
+    week_first, week_last = today - timedelta(days=WEEK), today - timedelta(days=1)
+    per_device = {}
+    apps, sites = Counter(), Counter()
+
+    def figures(value):
+        return [(k, ms) for k, ms in value.items()
+                if isinstance(k, str) and isinstance(ms, int) and not isinstance(ms, bool) and ms > 0] \
+            if isinstance(value, dict) else []
+
+    for device, by_day in (days.items() if isinstance(days, dict) else []):
+        if not isinstance(device, str) or not isinstance(by_day, dict):
+            continue
+        which = device_of(device)
+        for key, use in by_day.items():
+            day = parse_day(key) if isinstance(key, str) else None
+            if day is None or not first <= day <= today or not isinstance(use, dict):
+                continue
+            used = figures(use.get("apps"))
+            total = sum(ms for _, ms in used)
+            if total:
+                per_device.setdefault(which, [0] * HABIT_DAYS)[(day - first).days] += total
+            if week_first <= day <= week_last:
+                for app, ms in used:
+                    apps[(which, app)] += ms
+                for host, ms in figures(use.get("sites")):
+                    sites[host] += ms
+    if not per_device:
+        return None
+    order = {"phone": 0, "laptop": 1}
+    devices = sorted(per_device.items(), key=lambda kv: (order.get(kv[0], 2), kv[0]))
+
+    def top(counter):
+        return sorted(((k, ms) for k, ms in counter.items() if ms >= SCREEN_MIN_MS), key=lambda kv: (-kv[1], kv[0]))[:SCREEN_TOP]
+
+    return {
+        "first": first.isoformat(),
+        "week": {"first": week_first.isoformat(), "last": week_last.isoformat()},
+        "devices": [{"device": d, "ms": ms} for d, ms in devices],
+        "apps": [{"id": app, "name": str(names.get(app) or app), "device": dev, "ms": ms}
+                 for (dev, app), ms in top(apps)],
+        "sites": [{"host": host, "ms": ms} for host, ms in top(sites)],
+    }
+
+
 def money(wallet, now):
     """Spending a month against the budget, over the last MONEY_MONTHS accounting months, as xrnwal
     counts it (see daybook.money_view): what counted against the budget, what was left out of it (rent
     and the like), and what came in; and this month's counted spending by category, a sub-category
     under its parent as the wallet's category budgets count it. The budget is today's: the wallet
-    keeps no history of it. None without a wallet."""
+    keeps no history of it. With rollover on, this month's budget has what earlier months carried
+    (daybook.carried). None without a wallet."""
     bills = wallet_bills(wallet)
     if not bills:
         return None
@@ -276,9 +343,15 @@ def money(wallet, now):
     rest = sum(c for _, c in ranked[MONEY_CATEGORIES:])
     if rest:
         shown.append({"name": "Other", "cents": rest})
+    set_amount = overall_budget(wallet, settings)
+    carry = carried(bills, settings, today, set_amount) if set_amount is not None else 0
     return {
         "currency": base_currency(wallet),
-        "budgetCents": overall_budget(wallet, settings),
+        # This month's, with what rollover carried in, as Today's tile has it; the amount set apart,
+        # which is every month's line on the chart.
+        "budgetCents": set_amount + carry if set_amount is not None else None,
+        "setCents": set_amount,
+        "carriedCents": carry,
         "months": totals,
         "categories": shown,
     }
@@ -299,6 +372,7 @@ def build(src, now, rows, db=None):
         "trend": recent_trend(rows),
         "habitWeeks": weekly_habits(rows),
         "money": money(src.wallet(), now),
+        "screen": screen(src.rule_usage(), today),
         "loggedDays": len(logged),
         "windowDays": HABIT_DAYS,
     }

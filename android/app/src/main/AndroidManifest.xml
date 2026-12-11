@@ -5,24 +5,47 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- To ask, once, that the server checks' jobs are never held back (data/OemAutostart.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- xrnkey has no network, so its updates come through here (data/KeyboardUpdate.kt): installing
+         them, and from Android 12 on, once this app installed it, without asking each time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- xrnkey's own permission for its personal words (data/KeyboardWords.kt). It's a signature
+         permission that xrnkey grants this app's certificate by name, so nothing else gets it. -->
+    <uses-permission android:name="com.xern.xrnkey.permission.SYNC_WORDS" />
+    <!-- The same for searching xrnmail's mail and xrnnote's notes from the Search tab, and opening what
+         was found. -->
+    <uses-permission android:name="com.xern.xrnmail.permission.SEARCH" />
+    <uses-permission android:name="com.xern.xrnnote.permission.SEARCH" />
 
     <!-- The Apps page shows the version of each of the family's apps on this phone. Android 11 on
          hides other packages from an app that doesn't name them here (tests/test_apps.py checks
-         this list against the catalogue on the server). -->
+         this list against the catalogue on the server). The two providers are the phone's own mail and
+         notes, which the Search tab asks (data/DeviceSearch.kt). -->
     <queries>
-        <package android:name="com.xern.xrnloops" />
+        <package android:name="com.xern.xrncal" />
+        <package android:name="com.xern.xrnloop" />
         <package android:name="com.xern.xrnrule" />
         <package android:name="com.xern.xrnwal" />
         <package android:name="com.xern.xrnimg" />
         <package android:name="com.xern.xrnnote" />
+        <package android:name="com.xern.xrnmail" />
         <package android:name="com.xern.xrnhome" />
         <package android:name="com.xern.xrnfit" />
         <package android:name="com.xern.xrnchips" />
         <package android:name="com.xern.xrnkey" />
+        <package android:name="com.xern.xrndrop" />
+        <package android:name="com.xern.xrndocs" />
+        <package android:name="com.xern.xrncards" />
+        <provider android:authorities="com.xern.xrnmail.search" />
+        <provider android:authorities="com.xern.xrnnote.search" />
     </queries>
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security"
@@ -40,6 +63,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Only the installer, through this app's own PendingIntent, reports here. -->
+        <receiver
+            android:name=".data.KeyboardInstallResult"
+            android:exported="false" />
 
         <service
             android:name=".data.ServerCheck"

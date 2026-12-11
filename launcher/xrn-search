@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+"""What the laptop's search panel and the xrnhub window ask (docs/search.md, "The helper").
+
+    xrn-search --serve               the panel: this laptop's mail, the hub's answer, and opening a result
+    xrn-search --serve --only mail   the window: the mail alone, one line for every question
+
+A JSON line in for each question, {"id": 7, "q": "dent", "limit": 5}; JSON lines out, for as long as
+its input stays open. The window gets one line a question, {"id", "groups"}. The panel gets two, as
+each is known, with "from" saying whose: "mail", and "hub", which can say "offline". A question that
+came before the latest one may get none there. {"open": {...}}, the `open` of a result, opens it.
+
+What was typed comes in on standard input only, where `ps` doesn't show it, and is never written or
+logged: an error names what failed and not on what. Opening "Photos · dent" is the one place it
+leaves by: the app it opens has to be told the words, and is told in its arguments.
+
+Mail is xrnmail's own file, only ever read. The hub is asked with a token that can read search and
+nothing else. Standard library only, and find.py beside it, which is a copy of the hub's.
+"""
+import hashlib
+import http.client
+import json
+import os
+import re
+import sqlite3
+import ssl
+import stat
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from urllib.parse import quote, urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+sys.dont_write_bytecode = True
+
+import find  # noqa: E402 - found by the line above, and only there when run with -I
+
+GROUP = 5  # results a source
+MOST = 50
+MAX_LINE = 64 * 1024  # of a question
+HUB_S = 3  # a hub that takes longer is offline
+MAX_ANSWER = 1024 * 1024
+AGAIN_S, AGAIN_TIMES = 1, 10  # while the hub is still reading something (`ready: false`)
+MAIL_S = 1  # a search of the mail that takes longer is given up
+MAX_TEXT = 300
+
+# xrnmail's docs/design.md, "Read by xrn-search", has the versions of its file this knows and what it
+# reads of them. At any other there's no mail, never a wrong answer.
+KNOWN = (11, 12, 13, 14)
+CANDIDATES = 4000  # the newest messages ranked, and as many more of those with every word in the subject
+
+
+# ---- opening ---------------------------------------------------------------------------------------------
+#
+# web/search-links.js's table, for the laptop. A link names an app, a verb and ids, all of them from
+# a server, a bookmark or a stranger's mail: what doesn't fit its app's pattern opens nothing.
+
+ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+NUMBER = re.compile(r"[0-9]{1,19}")
+ALBUM = re.compile(r"[0-9a-f]{32}")
+DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?([+-][0-9]{2}:[0-9]{2}|Z)?)?")
+UID = re.compile(r"[^\x00-\x1f\x7f]{1,255}")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+WEB = re.compile(r"https?://[^\s\x00-\x1f\x7f]+", re.I)
+MAX_URL = 8192
+HUB, LINK, WEBSITE = "hub", "link", "web"
+
+
+def part(text):
+    return quote(text, safe="")
+
+
+def fits(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def words(value):
+    """What was typed, for another app's own search; None when there's nothing to look for."""
+    if not isinstance(value, str) or len(value) > 1000:
+        return None
+    return CONTROL.sub(" ", value).strip()[:find.MAX_QUERY].strip() or None
+
+
+def web_address(url):
+    if not isinstance(url, str) or len(url) > MAX_URL or not WEB.fullmatch(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises on one that isn't a number
+        if not host:
+            return None
+        if not parts.netloc.isascii():
+            url = url.replace(parts.netloc, parts.netloc.encode("idna").decode(), 1)
+    except ValueError:  # UnicodeError too
+        return None
+    return quote(url, safe="%/:=&?~#+!$,;@()*[]")
+
+
+TABLE = {
+    ("xrncal", "event"): lambda o: fits(UID, o.get("uid")) and fits(MOMENT, o.get("at"))
+    and (LINK, f"xrncal://event/{part(o['uid'])}?at={part(o['at'])}"),
+    ("xrncal", "day"): lambda o: fits(MOMENT, o.get("at")) and (LINK, f"xrncal://day/{o['at'][:10]}"),
+    ("xrnimg", "album"): lambda o: fits(ALBUM, o.get("id")) and (HUB, f"/xrnimg/#album/{o['id']}"),
+    ("xrnimg", "place"): lambda o: fits(NUMBER, o.get("id")) and (HUB, f"/xrnimg/#place/{o['id']}"),
+    ("xrnimg", "day"): lambda o: fits(DAY, o.get("day")) and (HUB, f"/xrnimg/#search/{o['day']}"),
+    ("xrnimg", "search"): lambda o: words(o.get("q")) and (HUB, f"/xrnimg/#search/{part(words(o['q']))}"),
+    ("xrnnote", "search"): lambda o: words(o.get("q")) and (HUB, f"/xrnnote/#search/{part(words(o['q']))}"),
+    ("xrnhome", "item"): lambda o: fits(ID, o.get("id")) and (HUB, f"/xrnhome/#/item/{part(o['id'])}"),
+    ("xrnloop", "habit"): lambda o: fits(ID, o.get("id")) and (HUB, f"/xrnloop/#/habit/{part(o['id'])}"),
+    ("xrnins", "song"): lambda o: fits(NUMBER, o.get("id")) and (HUB, f"/xrnins/#song/{o['id']}"),
+    ("xrnins", "page"): lambda o: (HUB, "/xrnins/"),
+    ("xrnmail", "thread"): lambda o: fits(UID, o.get("account")) and fits(UID, o.get("thread"))
+    and (LINK, f"xrnmail://thread/{part(o['account'])}/{part(o['thread'])}"),
+    ("xrnmail", "search"): lambda o: words(o.get("q")) and (LINK, f"xrnmail://search?q={part(words(o['q']))}"),
+    ("web", "open"): lambda o: web_address(o.get("url")) and (WEBSITE, web_address(o["url"])),
+    # xrnwal has no page: a bill's sheet comes up over the hub's Search page, with nothing typed in it.
+    **{("xrnwal", sheet): lambda o, sheet=sheet: fits(ID, o.get("id")) and (HUB, f"/xrnhub/#search//{sheet}/{part(o['id'])}")
+       for sheet in ("bill", "account", "plan")},
+}
+
+
+def target(opens):
+    """(HUB, a page's path), (LINK, an app's own address) or (WEBSITE, an address); None when there's nothing to open."""
+    if not isinstance(opens, dict):
+        return None
+    row = TABLE.get((opens.get("app"), opens.get("verb"))) if isinstance(opens.get("app"), str) and isinstance(opens.get("verb"), str) else None
+    try:
+        return (row(opens) or None) if row else None
+    except UnicodeEncodeError:  # half an emoji in an id, which no address can hold
+        return None
+
+
+def command(opens, home, env, server):
+    """The program and arguments that open it, or None. An argument list, never a shell's line."""
+    found = target(opens)
+    if not found:
+        return None
+    kind, where = found
+    if kind != HUB:
+        return ["xdg-open", where]
+    image = os.path.join(home, "Applications", "xrnhub.AppImage")
+    if os.access(image, os.X_OK):
+        # As its launcher entry starts it (desktop/install.sh); the window already open takes the page.
+        unpack = os.path.join(env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), "xrnhub")
+        return ["env", "NO_CLEANUP=1", f"TMPDIR={unpack}", image, "--appimage-extract-and-run", f"--open={where}"]
+    parts = urlsplit(server or "")
+    return ["xdg-open", f"{parts.scheme}://{parts.netloc}{where}"] if server else None
+
+
+def start(argv):
+    """Starts a program that outlives this one and the panel, in a scope of its own: the shell that started
+    this may restart, and what it started goes with it otherwise. Not through uwsm-app, which is how the
+    desktop's keys start things: its daemon writes every argument it's given to the journal."""
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=app-graphical.slice", "--description=xrn-search", "--"]
+    for line in ([*scope, *argv], argv):
+        try:
+            subprocess.Popen(line, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        except FileNotFoundError:
+            continue
+
+
+# ---- the laptop's mail -----------------------------------------------------------------------------------
+
+
+def mail_file(home, env):
+    return os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "xrnmail", "mail.sqlite")
+
+
+def connect(path):
+    """xrnmail's file, opened so that nothing about it can change, and whether xrnmail had it open.
+
+    It's in WAL mode. While xrnmail runs (or after it was killed) its -wal and -shm are there, and a
+    reader takes its place in -shm with a lock that holds up no writer: `readonly_shm` has SQLite map
+    that file read-only as well, where a plain `mode=ro` writes to it. Once xrnmail has closed they're
+    gone, and a plain `mode=ro` would make both again; `immutable` has it read the one file there is
+    as it stands, which is right for exactly as long as no -wal turns up (checked again afterwards)."""
+    live = os.path.exists(path + "-wal")
+    how = "mode=ro&readonly_shm=1" if live else "mode=ro&immutable=1"
+    if live and not os.path.exists(path + "-shm"):
+        raise sqlite3.OperationalError("no -shm")
+    db = sqlite3.connect(f"file:{quote(path)}?{how}", uri=True, timeout=0.2, isolation_level=None)
+    db.execute("PRAGMA query_only = 1")
+    return db, live
+
+
+def in_mail(path, ask):
+    """What [ask] makes of the mail: ask(db). None with no file, one of a version this doesn't know, or a search
+    that takes too long."""
+    for _ in range(3):
+        if not os.path.isfile(path):
+            return None
+        try:
+            db, live = connect(path)
+        except sqlite3.Error:
+            return None
+        try:
+            end = time.monotonic() + MAIL_S
+            db.set_progress_handler(lambda: time.monotonic() > end, 10_000)
+            if db.execute("PRAGMA user_version").fetchone()[0] not in KNOWN:
+                return None
+            # One reading of it: each statement would see the file as it is then otherwise.
+            db.execute("BEGIN")
+            found = ask(db)
+        except sqlite3.Error:
+            if live or not os.path.exists(path + "-wal"):
+                return None
+            continue
+        finally:
+            db.close()
+        if live or not os.path.exists(path + "-wal"):
+            return found
+    return None
+
+
+def fts(pattern, typed):
+    """A word, or a date's words side by side, for FTS5: their starts, as everywhere in the search. SQLite leaves a
+    few letters as they are that find.py folds (ø, æ, ß), so a word is looked for as it was [typed] too."""
+    forms = {pattern.strip(), typed.get(pattern.strip(), pattern.strip())}
+    starts = " OR ".join(f'"{w}"*' for w in sorted(forms))  # letters and digits only: nothing to escape
+    return f"({starts})" if len(forms) > 1 else starts
+
+
+SEEN = "m.release_at <= ? AND m.hidden = 0 AND m.bin = 0 AND m.id NOT IN (SELECT id FROM outside)"
+COLUMNS = "m.account, m.thread, m.subject, m.from_name, m.from_address, m.arrived"
+
+
+def local_ms(day):
+    return int(datetime(day.year, day.month, day.day).timestamp() * 1000)
+
+
+def arrived_on(token):
+    """(SQL, values) for mail that arrived on a date that was typed."""
+    if token.span:
+        first, last = token.span
+        if first > last:
+            return "0", []
+        until = datetime.fromordinal(last) + timedelta(days=1)
+        return "(m.arrived >= ? AND m.arrived < ?)", [local_ms(datetime.fromordinal(first)), local_ms(until)]
+    on = "strftime('%m', m.arrived / 1000, 'unixepoch', 'localtime') = ?"
+    values = [f"{token.month:02d}"]
+    if token.day:
+        on += " AND strftime('%d', m.arrived / 1000, 'unixepoch', 'localtime') = ?"
+        values.append(f"{token.day:02d}")
+    return f"({on})", values
+
+
+def mail_sql(query, typed, only_subject):
+    """(SQL, values) that finds what may match: every word, and for a date the day or its words. None for what no
+    mail can match, an amount with its currency sign."""
+    terms, also, values = [], [], []
+    for p in query.patterns:  # one letter counts in the subject only
+        terms.append(f"subject : {fts(p, typed)}" if only_subject or len(p) == 2 else fts(p, typed))
+    for token in query.loose:
+        if token.cents is not None:
+            if not token.pattern:
+                return None
+            terms.append(fts(token.pattern, typed))
+            continue
+        on, its = arrived_on(token)
+        if token.pattern:
+            on = f"({on} OR m.id IN (SELECT rowid FROM search WHERE search MATCH ?))"
+            its = [*its, fts(token.pattern, typed)]
+        also.append(on)
+        values += its
+    where = [SEEN]
+    if terms:
+        where.append("m.id IN (SELECT rowid FROM search WHERE search MATCH ?)")
+        values = [" AND ".join(terms), *values]
+    return (f"SELECT m.id, {COLUMNS} FROM messages m WHERE {' AND '.join([*where, *also])} "
+            f"ORDER BY m.arrived DESC LIMIT {CANDIDATES}"), values
+
+
+def search_mail(db, text, limit, now):
+    """The Mail group for [text], as the hub's API gives one, or None when nothing is found."""
+    query = find.parse(text, now.date())
+    if not query:
+        return None
+    at = int(now.timestamp() * 1000)
+    typed = {find.fold(w): w.lower().replace("đ", "d") for w in find.WORD.findall(text)}
+    rows = {}
+    # The newest, and those called by what was typed however old they are, which rank above them.
+    for only_subject in (False, True) if query.patterns else (False,):
+        made = mail_sql(query, typed, only_subject)
+        if not made:
+            return None
+        sql, values = made
+        for row in db.execute(sql, [at, *values]):
+            rows[row[0]] = row
+        if len(rows) < CANDIDATES:
+            break
+    # The file said these hold the words, wherever they are: the query's own stand in for the body, which
+    # isn't read. Only a title's words make a difference to the order.
+    holds = "".join([*query.patterns, *(t.pattern for t in query.loose if t.pattern)])
+    items = []
+    for _, account, thread, subject, name, address, arrived in rows.values():
+        try:
+            when = datetime.fromtimestamp(arrived / 1000)
+        except (OverflowError, ValueError, OSError):
+            continue
+        items.append(find.item(f"{account} {thread}", clean(subject) or "No subject", (holds,), rank="dated", at=when, days=when.date(),
+                               ref=(account, thread, clean(name) or clean(address), when)))
+    _, found = find.find(find.Pool(items), query, now.replace(tzinfo=None), max(len(items), 1))
+    threads = {}
+    for points, it in found:  # best first: a thread is its best message
+        threads.setdefault(it.id, (points, it))
+    if not threads:
+        return None
+    many = several_accounts(db)
+    return {"source": "mail", "count": len(threads),
+            "results": [mail_row(points, it, query, now, many) for points, it in list(threads.values())[:limit]]}
+
+
+def several_accounts(db):
+    first = db.execute("SELECT min(account) FROM messages").fetchone()[0]
+    return db.execute("SELECT min(account) FROM messages WHERE account > ?", (first,)).fetchone()[0] is not None
+
+
+def mail_row(points, it, query, now, many):
+    account, thread, sender, when = it.ref
+    title = it.title[:MAX_TEXT]
+    return {"source": "mail", "kind": "thread", "id": it.id, "title": title,
+            "sub": " · ".join(p for p in (sender[:80], day_words(when, now), account if many else "") if p),
+            "figure": None, "when": when.astimezone().isoformat(timespec="seconds"), "score": points,
+            "marks": find.marks(title, query), "open": {"app": "xrnmail", "verb": "thread", "account": account, "thread": thread}}
+
+
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def day_words(when, now):
+    if when.date() == now.date():
+        return f"{when:%H:%M}"
+    return f"{when.day} {MONTHS[when.month - 1]}" + (f" {when.year}" if when.year != now.year else "")
+
+
+def clean(text):
+    return CONTROL.sub(" ", text).strip() if isinstance(text, str) else ""
+
+
+# ---- the hub -----------------------------------------------------------------------------------------------
+
+TOKEN = re.compile(r"xrnhub_[0-9a-f]{8}_[A-Za-z0-9_-]{43}")
+# https, or this machine, for a try against tests/demo_server.py.
+SERVER = re.compile(r"(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?|http://127\.0\.0\.1:[0-9]{1,5})(/[A-Za-z0-9._~-]+)*")
+SOURCES = tuple(s for s in find.SOURCES if s not in ("mail", "notes"))
+
+
+def small_file(path):
+    """A file of this user's, or ""."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return ""
+            return f.read(4096)
+    except (OSError, ValueError):
+        return ""
+
+
+def server_address(home, env):
+    folder = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    try:
+        address = json.loads(small_file(os.path.join(folder, "xrn-search", "config.json"))).get("server")
+    except (ValueError, AttributeError):
+        return None
+    address = address.rstrip("/") if isinstance(address, str) else ""
+    return address if SERVER.fullmatch(address) else None
+
+
+class Hub:
+    """The hub's /api/v1/search, over one connection that's kept.
+
+    Ten wrong logins lock the whole house out of the server for a while, so a token refused once isn't
+    sent again. That holds for the next start of the panel as well, which is another process: which
+    token it was, not the token, is noted in the RAM folder that goes at logout, and a new one is tried."""
+
+    def __init__(self, home, env):
+        self.server = server_address(home, env)
+        runtime = env.get("XDG_RUNTIME_DIR") or ""
+        self.token_file = os.path.join(runtime, "xrn-secret", "hub-search.token")
+        self.note = os.path.join(runtime, "xrn-search", "refused") if runtime else None
+        self.refused = small_file(self.note).strip() if self.note else ""
+        self.not_before = 0
+        self.connection = None
+
+    def token(self):
+        """The token to ask with, or None when there is none that may still be good."""
+        token = small_file(self.token_file).strip()
+        return token if TOKEN.fullmatch(token) and digest(token) != self.refused else None
+
+    def refuse(self, token):
+        self.refused = digest(token)
+        if not self.note:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.note), mode=0o700, exist_ok=True)
+            with open(os.open(self.note, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="ascii") as f:
+                f.write(self.refused)
+        except OSError:
+            pass
+
+    def warm(self):
+        """Connects ahead of the first question, so it doesn't wait for that."""
+        if self.server and self.token() and not self.connection:
+            connection = self.connect()
+            connection.connect()
+            self.connection = connection
+
+    def connect(self):
+        parts = urlsplit(self.server)
+        if parts.scheme == "https":
+            return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=HUB_S, context=ssl.create_default_context())
+        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=HUB_S)
+
+    def drop(self):
+        if self.connection:
+            self.connection.close()
+        self.connection = None
+
+    def ask(self, text, limit):
+        """The hub's answer to [text], or None when there's none to have."""
+        token = self.token()
+        if not self.server or not token or time.monotonic() < self.not_before:
+            return None
+        for _ in range(2):
+            kept = self.connection is not None
+            try:
+                status, headers, body = self.get(token, text, limit)
+                break
+            except (http.client.RemoteDisconnected, ConnectionError):
+                self.drop()
+                if not kept:  # the server may have closed a kept one since, and never saw the question
+                    return None
+            except (OSError, http.client.HTTPException, ValueError):
+                self.drop()
+                return None
+        else:
+            return None
+        if status in (401, 403):
+            self.refuse(token)
+        elif status == 429:
+            after = headers.get("Retry-After") or ""
+            self.not_before = time.monotonic() + (min(int(after), 3600) if re.fullmatch(r"[0-9]{1,6}", after) else 600)
+        if status != 200:
+            self.drop()
+            return None
+        try:
+            answer = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        return answer if isinstance(answer, dict) else None
+
+    def get(self, token, text, limit):
+        if not self.connection:
+            self.connection = self.connect()
+        path = f"{urlsplit(self.server).path}/api/v1/search?q={quote(text, safe='')}&limit={limit}"
+        self.connection.request("GET", path, headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                                      "User-Agent": "xrn-search"})
+        response = self.connection.getresponse()
+        end, body = time.monotonic() + HUB_S, bytearray()
+        while True:
+            piece = response.read1(65536)
+            if not piece:
+                return response.status, response.headers, bytes(body)
+            body += piece
+            if len(body) > MAX_ANSWER or time.monotonic() > end:
+                raise ValueError("too much, or too slow")
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def hub_groups(answer, limit):
+    """The answer's groups, as the panel may draw them: whatever isn't what it should be is left out."""
+    groups = []
+    for group in answer.get("groups") if isinstance(answer.get("groups"), list) else ():
+        if not isinstance(group, dict) or group.get("source") not in SOURCES or not isinstance(group.get("results"), list):
+            continue
+        source = group["source"]
+        results = [r for r in (hub_row(source, r) for r in group["results"][:limit]) if r]
+        count = group.get("count")
+        if results:
+            groups.append({"source": source, "count": count if type(count) is int and count > 0 else len(results), "results": results})
+    return groups
+
+
+def hub_row(source, row):
+    if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("title"), str):
+        return None
+    title = row["title"][:MAX_TEXT]
+    plain = clean(title)
+    length = len(title.encode("utf-16-le", "surrogatepass")) // 2
+    marks = row.get("marks") if isinstance(row.get("marks"), list) and plain == title else []
+    score, opens = row.get("score"), row.get("open")
+    return {"source": source, "id": row["id"][:300], "title": plain, "sub": clean(row.get("sub"))[:MAX_TEXT],
+            "figure": clean(row.get("figure"))[:40] or None, "score": score if type(score) is int else 0,
+            "marks": [m for m in marks[:40] if isinstance(m, list) and len(m) == 2 and all(type(n) is int for n in m) and 0 <= m[0] < m[1] <= length],
+            "open": opens if target(opens) else None}
+
+
+def jumps(answer):
+    """The apps whose own search may find more, of those there's a link to."""
+    rows = answer.get("jump") if isinstance(answer.get("jump"), list) else []
+    return [{"app": j["app"], "verb": "search", "q": j["q"]} for j in rows[:8]
+            if isinstance(j, dict) and j.get("verb") == "search" and j.get("app") in ("xrnimg", "xrnnote") and target(j)]
+
+
+# ---- questions and answers ------------------------------------------------------------------------------------
+
+
+class Out:
+    """Standard output, a whole line at a time from whichever thread has one."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.lock = threading.Lock()
+
+    def say(self, answer):
+        line = json.dumps(answer).encode() + b"\n"  # ASCII: half an emoji can't break it
+        with self.lock:
+            try:
+                self.stream.write(line)
+                self.stream.flush()
+            except (OSError, ValueError):
+                os._exit(0)  # nobody is listening any more
+
+
+class Latest:
+    """The last question asked, for a thread that answers no other: someone typing has no use for the rest."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.question = None
+        self.number = 0
+
+    def put(self, question):
+        with self.changed:
+            self.question = question
+            self.number += 1
+            self.changed.notify_all()
+
+    def after(self, number):
+        with self.changed:
+            self.changed.wait_for(lambda: self.number > number)
+            return self.number, self.question
+
+    def replaced(self, number, wait):
+        """Whether another question comes within [wait] seconds."""
+        with self.changed:
+            return self.changed.wait_for(lambda: self.number > number, wait)
+
+
+def question_of(message):
+    """(id, text, limit) of a line that asks something, or None."""
+    number, text, limit = message.get("id"), message.get("q"), message.get("limit", GROUP)
+    if type(number) is not int or not isinstance(text, str):
+        return None
+    return number, text[:find.MAX_QUERY], limit if type(limit) is int and 1 <= limit <= MOST else GROUP
+
+
+def mail_groups(path, text, limit):
+    """The Mail group, if any, in a list; None when there's no mail to search."""
+    return in_mail(path, lambda db: [g for g in [search_mail(db, text, limit, datetime.now())] if g])
+
+
+class Serve:
+    def __init__(self, home, env, out, only_mail):
+        self.home, self.env, self.only_mail = home, env, only_mail
+        self.out = Out(out)
+        self.mail = mail_file(home, env)
+        self.hub = None if only_mail else Hub(home, env)
+        self.asked = Latest()
+        self.answered = None  # the last question the hub was heard on
+
+    def run(self, lines):
+        if not self.only_mail:
+            for work in (self.answer_mail, self.answer_hub):
+                threading.Thread(target=work, daemon=True).start()
+        while True:
+            line = lines.readline(MAX_LINE)
+            if not line:
+                return
+            if not line.endswith(b"\n") and len(line) >= MAX_LINE:
+                return  # no question is that long
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(message, dict):
+                self.take(message)
+
+    def take(self, message):
+        asked = question_of(message)
+        if asked and self.only_mail:
+            number, text, limit = asked
+            self.out.say({"id": number, "groups": mail_groups(self.mail, text, limit) or []})
+        elif asked:
+            self.asked.put(asked)
+            # A name being looked up has no timeout, nor has a connection still being made: say so without them.
+            late = threading.Timer(HUB_S, self.unanswered, (asked[0],))
+            late.daemon = True
+            late.start()
+        elif "open" in message and not self.only_mail:
+            argv = command(message["open"], self.home, self.env, self.hub.server)
+            if argv:
+                start(argv)
+
+    def answer_mail(self):
+        done = 0
+        while True:
+            done, (number, text, limit) = self.asked.after(done)
+            groups = mail_groups(self.mail, text, limit)
+            more = {"app": "xrnmail", "verb": "search", "q": words(text)}
+            self.out.say({"id": number, "from": "mail", "groups": groups or [], "jump": [more] if groups is not None and target(more) else []})
+
+    def answer_hub(self):
+        try:
+            self.hub.warm()
+        except (OSError, http.client.HTTPException, ValueError):
+            self.hub.drop()
+        done = 0
+        while True:
+            done, (number, text, limit) = self.asked.after(done)
+            for _ in range(AGAIN_TIMES):
+                answer = self.hub.ask(text, limit)
+                self.say_hub(number, answer, limit)
+                if not answer or answer.get("ready") is not False or self.asked.replaced(done, AGAIN_S):
+                    break
+
+    def unanswered(self, number):
+        if self.asked.question[0] == number and self.answered != number:
+            self.say_hub(number, None, 0)
+
+    def say_hub(self, number, answer, limit):
+        self.answered = number
+        self.out.say({"id": number, "from": "hub", "offline": answer is None, "groups": hub_groups(answer, limit) if answer else [],
+                      "jump": jumps(answer) if answer else []})
+
+
+def quiet(kind, *_):
+    """An error's own words can hold what was typed: only its kind is said."""
+    print(f"xrn-search: {kind.__name__}", file=sys.stderr)
+
+
+def main(args):
+    if args not in (["--serve"], ["--serve", "--only", "mail"]):
+        print("usage: xrn-search --serve [--only mail]", file=sys.stderr)
+        return 2
+    sys.excepthook = quiet
+    threading.excepthook = lambda e: quiet(e.exc_type)
+    Serve(os.path.expanduser("~"), os.environ, sys.stdout.buffer, "--only" in args).run(sys.stdin.buffer)
+    sys.stdout.flush()
+    os._exit(0)  # not waiting for the hub
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

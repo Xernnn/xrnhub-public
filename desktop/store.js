@@ -1,7 +1,7 @@
 'use strict'
 // What the app remembers between starts: the server's address and the last page in settings.json,
 // and the passwords in secrets.json, each encrypted by the system keyring. Both sit in the app's own
-// folder (~/.config/xrnhub), readable by this user only.
+// folder (~/.config/xrnhub-desktop), readable by this user only.
 
 const fs = require('node:fs')
 const path = require('node:path')

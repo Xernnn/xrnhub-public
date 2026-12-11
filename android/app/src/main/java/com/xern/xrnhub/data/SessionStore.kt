@@ -12,8 +12,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 private const val RENEW_AFTER_MS = 7 * 86_400_000L // sessions last 30 days
 
-data class Session(val address: String, val user: String, val cookie: String, val madeAt: Long) {
-    fun isOld(nowMs: Long): Boolean = nowMs - madeAt >= RENEW_AFTER_MS
+/** A sign-in: a session cookie, or a device login ([token], sent as Bearer instead). */
+data class Session(val address: String, val user: String, val cookie: String, val madeAt: Long, val token: String? = null) {
+    /** Due a renewal; a device login is never renewed, since the hub's /api/session takes no token. */
+    fun isOld(nowMs: Long): Boolean = token == null && nowMs - madeAt >= RENEW_AFTER_MS
+
+    fun hub(): Hub = Hub(address, cookie, token)
 }
 
 /**
@@ -23,7 +27,23 @@ data class Session(val address: String, val user: String, val cookie: String, va
 fun renewed(current: Session?, held: Session, cookie: String, nowMs: Long): Session? =
     current?.takeIf { it == held }?.copy(cookie = cookie, madeAt = nowMs)
 
-/** Where this phone keeps its sign-in. The password itself is never stored. */
+/**
+ * What this phone still holds after the hub refused [refused] (a 401): nothing, or the sign-in kept
+ * since, when it's another. The app and the background check each renew the session and each
+ * forgot it on a 401, so one still asking with the old cookie (expired, or ended on the server)
+ * wiped the new one the other had just kept, and signed the phone out for nothing.
+ */
+fun afterRefusal(current: Session?, refused: Session): Session? =
+    current?.takeIf { it.cookie != refused.cookie || it.token != refused.token }
+
+/**
+ * A device login taking over from [held]: the session cookie goes with it. The cookie is the shared
+ * sign-in every sync service takes, and a device login is sent in its place, so keeping it would
+ * leave the phone holding, unused and unrenewed, the one thing that opens the other services.
+ */
+fun withDeviceLogin(held: Session, token: String): Session = held.copy(cookie = "", token = token)
+
+/** Where this phone keeps its sign-in, sealed: the session or the device login. The password is never stored. */
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
@@ -33,23 +53,33 @@ class SessionStore(context: Context) {
     fun load(): Session? {
         val address = lastAddress ?: return null
         val user = lastUser ?: return null
-        val sealed = prefs.getString(COOKIE, null) ?: return null
-        val cookie = runCatching { Sealed.open(sealed) }.getOrNull() ?: return null
-        return Session(address, user, cookie, prefs.getLong(MADE_AT, 0))
+        val cookie = prefs.getString(COOKIE, null)?.let { runCatching { Sealed.open(it) }.getOrNull() }
+        val token = prefs.getString(TOKEN, null)?.let { runCatching { Sealed.open(it) }.getOrNull() }
+        if (cookie == null && token == null) return null
+        return Session(address, user, cookie.orEmpty(), prefs.getLong(MADE_AT, 0), token)
     }
 
     fun save(session: Session) = synchronized(LOCK) {
         prefs.edit()
             .putString(ADDRESS, session.address)
             .putString(USER, session.user)
-            .putString(COOKIE, Sealed.seal(session.cookie))
+            .apply { if (session.cookie.isEmpty()) remove(COOKIE) else putString(COOKIE, Sealed.seal(session.cookie)) }
+            .apply { if (session.token == null) remove(TOKEN) else putString(TOKEN, Sealed.seal(session.token)) }
             .putLong(MADE_AT, session.madeAt)
             .apply()
     }
 
-    /** Keeps the address and name, so signing back in is only the password. */
+    /** Ends the sign-in, a device login too, and keeps the address and name, so signing back in is only the password. */
     fun forgetCookie() = synchronized(LOCK) {
-        prefs.edit().remove(COOKIE).remove(MADE_AT).apply()
+        prefs.edit().remove(COOKIE).remove(TOKEN).remove(MADE_AT).apply()
+    }
+
+    /** Forgets [refused], which the hub just refused, unless another sign-in was kept since; returns that one. */
+    fun forgetRefused(refused: Session): Session? = synchronized(LOCK) {
+        afterRefusal(load(), refused) ?: run {
+            forgetCookie()
+            null
+        }
     }
 
     /** Keeps a renewal's cookie, unless the sign-in it renewed has gone meanwhile. Returns what it kept. */
@@ -62,6 +92,7 @@ class SessionStore(context: Context) {
         const val ADDRESS = "address"
         const val USER = "user"
         const val COOKIE = "cookie"
+        const val TOKEN = "device"
         const val MADE_AT = "madeAt"
     }
 }

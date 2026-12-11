@@ -17,6 +17,7 @@ import math
 import os
 import random
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -28,6 +29,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
 import xrnhub  # noqa: E402
 from hublib import health, machine  # noqa: E402
+from hublib.apps import BY_NAME as CATALOGUE  # noqa: E402
+from hublib.watcher import funnel_path  # noqa: E402
 
 DAY_S = 86400
 METRICS = """tailscaled_inbound_bytes_total{{path="derp"}} 91000000
@@ -47,11 +50,9 @@ STATUS = {
 }
 BATTERY = {"percentage": 86, "plugged": "PLUGGED_AC", "status": "CHARGING", "temperature": 27.0}
 WIFI = {"supplicant_state": "COMPLETED", "rssi": -58, "link_speed_mbps": 433, "frequency_mhz": 5220}
-FUNNEL = """https://example.ts.net (Funnel on)
-|-- /          proxy http://127.0.0.1:5232
-|-- /xrnloops  proxy http://127.0.0.1:5234
-|-- /xrnhub    proxy http://127.0.0.1:5238
-"""
+# Every service with a port, as the phone publishes them: one missing is an alert on the Overview.
+FUNNEL = "https://example.ts.net (Funnel on)\n" + "".join(
+    f"|-- {funnel_path(s):<11}proxy http://127.0.0.1:{s.port}\n" for s in machine.SERVICES if s.port)
 LOG_TEXT = [
     "GET /api/state HTTP/1.1 200", "backup finished in 3s", "sync from phone: 4 changes", "listening on 127.0.0.1",
     "warning: slow query took 1.2s", "error: upstream timed out",
@@ -59,10 +60,12 @@ LOG_TEXT = [
 # xrnfit's requests, which are in the hub's log and listed on xrnfit's own page.
 FIT_REQUESTS = ["POST /api/health HTTP/1.1", "GET /api/v1/health/steps?every=30 HTTP/1.1", "POST /api/health HTTP/1.1",
                 "GET /api/v1/health/spo2 HTTP/1.1", "POST /api/health HTTP/1.1"]
-PATHS = [("xrnrule", "/state"), ("xrntube", "/state"), ("xrnloops", "/api/changes"), ("xrnhome", "/photos/milk.jpg"),
+PATHS = [("xrnrule", "/state"), ("xrntube", "/state"), ("xrnloop", "/api/changes"), ("xrnhome", "/photos/milk.jpg"),
          ("xrnfit", "/api/health")]
 CLIENTS = [("203.0.113.9", 1400, 2), ("2001:db8::77", 420, 0), ("198.51.100.200", 21, 21)]
-HABITS = [("run", "Run", 3), ("read", "Read 20 pages", 11), ("water", "Drink water", 8), ("sleep", "Sleep by midnight", 13)]
+HABITS = [("run", "Run", 3), ("read", "Read 20 pages", 11), ("water", "Drink water", 8), ("sleep", "Sleep by midnight", 13),
+          ("weigh", "\u2696\ufe0f", 10)]
+AUTO = {"weigh": "weight"}  # habits xrnloop's server ticks by a rule of its own, and which
 
 
 def stock_phone(phone, now, rng):
@@ -77,6 +80,9 @@ def stock_phone(phone, now, rng):
         "/localapi/v0/usermetrics": METRICS.format(down=2900000000, up=7400000000),
         "/localapi/v0/status": json.dumps(STATUS),
     })
+    # About what the made-up history used, so the charts don't leap at their right-hand end.
+    phone.put(os.path.join(phone.proc, "meminfo"), "MemTotal:  8000000 kB\nMemFree: 900000 kB\n"
+              "MemAvailable: 5170000 kB\nSwapTotal: 1000 kB\nSwapFree: 400 kB\n")
     phone.zone(0, "cpu-0-0-usr", 38000)
     phone.zone(1, "battery", 27000)
     phone.core(0, 900000, 1800000)
@@ -106,11 +112,19 @@ def stock_apps(home, now):
             if (offset * 7 + index * 3) % 5:
                 entries.append((uuid, day, 2))
     support.make_loops(home, [support.habit(u, n, color=c) for u, n, c in HABITS], entries)
+    # As xrnloop-sync keeps them since 2026-12-04: entries.auto names the rule that wrote one.
+    loops = sqlite3.connect(os.path.join(home, "xrnloop-sync", "data", "users", support.USER, "loop.sqlite"))
+    loops.execute("ALTER TABLE entries ADD COLUMN auto TEXT NOT NULL DEFAULT ''")
+    for uuid, rule in AUTO.items():
+        loops.execute("UPDATE entries SET auto = ? WHERE habit = ?", (rule, uuid))
+    loops.commit()
+    loops.close()
     blocked = [
         {"t": "blocked", "name": name, "at": (now - hours * 3600) * 1000}
         for hours, name in zip(range(3, 300, 11), ["Game", "Video", "Social", "Game"] * 30)
     ]
     support.make_rule(home, demo_blocks(now), blocked)
+    support.write_json(os.path.join(home, "xrnrule-sync", "data", "users", support.USER, "usage.json"), demo_usage(now))
     support.make_wallet(home, demo_wallet(now))
     support.make_home(home, demo_items(now))
     support.write_json(os.path.join(home, "xrntube-sync", "data", "users", support.USER, "state.json"),
@@ -127,8 +141,34 @@ def stock_apps(home, now):
     support.make_calendar(home, "deadlines", demo_deadlines(now), display="Deadlines", color="#d6336cff")
 
 
+def demo_usage(now):
+    """A month of screen time as xrnrule's devices send it: a few phone apps, laptop apps and sites."""
+    rng = random.Random(11)
+    minute = 60_000
+    phone = {"org.example.chat": 50, "org.example.video": 40, "org.example.maps": 8, "org.example.reader": 20}
+    laptop = {"browser": 150, "editor": 120, "terminal": 60, "music": 30}
+    sites = {"video.example": 50, "news.example": 25, "docs.example": 40, "forum.example": 15}
+    today = datetime.fromtimestamp(now).date()
+    days = {"phone": {}, "laptop": {}}
+    for back in range(40):
+        day = (today - timedelta(days=back)).isoformat()
+        part = 0.4 if back == 0 else 1
+        days["phone"][day] = {"apps": {a: int(m * rng.uniform(0.4, 1.6) * part) * minute for a, m in phone.items()},
+                              "sites": {}}
+        if back % 7 not in (2, 3):  # two days a week off the laptop
+            days["laptop"][day] = {
+                "apps": {a: int(m * rng.uniform(0.3, 1.5) * part) * minute for a, m in laptop.items()},
+                "sites": {s: int(m * rng.uniform(0.3, 1.5) * part) * minute for s, m in sites.items()},
+            }
+    names = {"org.example.chat": "Chat", "org.example.video": "Video", "org.example.maps": "Maps",
+             "org.example.reader": "Reader", "browser": "Browser", "editor": "Editor", "terminal": "Terminal",
+             "music": "Music"}
+    return {"days": days, "names": names}
+
+
 def demo_blocks(now):
-    """Three blocks for Today: two with a daily allowance, partly used, and one waiting on habits."""
+    """Four blocks for Today: two with a daily allowance, partly used, one with opens a day, and one
+    waiting on habits."""
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     day_start = int(midnight.timestamp() * 1000)
     minutes = 60_000
@@ -137,10 +177,12 @@ def demo_blocks(now):
             "b1": {"id": "b1", "name": "Video", "mode": "ALLOWANCE", "dailyAllowanceMs": 45 * minutes},
             "b2": {"id": "b2", "name": "Social", "mode": "ALLOWANCE", "dailyAllowanceMs": 20 * minutes},
             "b3": {"id": "b3", "name": "Games", "mode": "HABIT"},
+            "b4": {"id": "b4", "name": "News", "mode": "ALLOWANCE", "opensPerDay": 5},
         },
         "allowance": {
             "b1": {"laptop": {"ms": 28 * minutes, "dayStartWall": day_start}},
             "b2": {"phone": {"ms": 17 * minutes, "dayStartWall": day_start}},
+            "b4": {"phone": {"ms": 6 * minutes, "opens": 3, "dayStartWall": day_start}},
         },
         "items": {
             "i1": {"blockId": "b3", "habitId": "run", "text": "Run", "order": 1},
@@ -151,20 +193,30 @@ def demo_blocks(now):
 
 WALLET_CATEGORIES = [(1, "Food", 0), (2, "Transport", 0), (3, "Shopping", 0), (4, "Fun", 0), (5, "Bills", 0),
                      (6, "Rent", 0), (7, "Salary", 1)]
+# What some of the bills say, by category, so search has words to find.
+NOTES = {1: ["Lunch", "Groceries", "Dinner with Alex", "Phở", "Coffee beans"], 2: ["Train to Uni", "Bus", "Airport parking"],
+         3: ["Desk lamp", "Running shoes", "Dental floss and brushes"], 4: ["Cinema", "Japan rail pass", "Concert"],
+         5: ["Dentist check-up", "Phone plan", "Power bill"]}
 SPENDING = [(1, 900, 3200), (2, 300, 1200), (3, 1500, 9000), (4, 800, 4500), (5, 4000, 12000)]
+
+
+def months_back(day, n):
+    """(year, month) [n] calendar months before [day]'s."""
+    year, month = divmod(day.year * 12 + day.month - 1 - n, 12)
+    return year, month + 1
 
 
 def demo_wallet(now):
     """Thirteen months of made-up spending against a monthly budget, with the rent marked as outside
     the budget the way xrnwal marks it (inBudget false), so the hub's figures leave it out too."""
-    rng = random.Random(5)
+    rng, words = random.Random(5), random.Random(6)
     today = datetime.fromtimestamp(now)
     bills = []
 
     def bill(kind, category, cents, when, in_budget=True):
         bills.append({"id": len(bills) + 1, "ledgerId": 1, "type": kind, "categoryId": category, "accountId": 1,
                       "amountCents": cents, "currency": "AUD", "rate": 1.0, "atMillis": int(when.timestamp() * 1000),
-                      "inBudget": in_budget, "note": ""})
+                      "inBudget": in_budget, "note": words.choice(NOTES[category]) if category in NOTES and words.random() < 0.6 else ""})
 
     for back in range(400, -1, -1):
         day = (today - timedelta(days=back)).replace(hour=12, minute=0, second=0, microsecond=0)
@@ -178,18 +230,34 @@ def demo_wallet(now):
         if day.day in (1, 15):
             bill(1, 7, 260000, day.replace(hour=8))
     return {
-        "settings": json.dumps({"baseCurrency": "AUD", "startDay": 1, "includeFuture": True, "budgetEnabled": True}),
+        # Rollover on from three months back, so Today and Review show what it carried.
+        "settings": json.dumps({"baseCurrency": "AUD", "startDay": 1, "includeFuture": True, "budgetEnabled": True,
+                                "rolloverFrom": "%04d-%02d" % months_back(today, 3)}),
         "ledgers": [{"id": 1, "name": "Daily"}],
         "accounts": [{"id": 1, "name": "Card", "currency": "AUD", "openingCents": 500000}],
         "categories": [{"id": i, "name": n, "type": t} for i, n, t in WALLET_CATEGORIES],
         "budgets": [{"id": 1, "categoryId": None, "amountCents": 160000}],
+        "tags": [{"id": 1, "name": "claimable"}],
+        "billTags": [{"billId": b["id"], "tagId": 1} for b in bills if b["note"].startswith("Dent")],
+        "recurring": [{"id": 1, "type": 0, "categoryId": 5, "accountId": 1, "amountCents": 4500, "currency": "AUD", "note": "Dental cover",
+                       "repeatKind": "MONTHLY", "repeatValue": 5}],
+        "plans": [{"id": 1, "name": "Japan trip", "targetCents": 400000, "startCents": 125000, "currency": "AUD", "accountId": 1}],
         "bills": bills,
     }
 
 
+ITEMS = [(n, room, category, unit) for room, category, unit, names in (
+    ("Bathroom", "Care", "pack", ("Dental floss", "Toothbrush heads", "Soap", "Shampoo", "Sunscreen")),
+    ("Kitchen", "Pantry", "", ("Pasta", "Fish sauce", "Olive oil", "Black pepper", "Oats", "Honey", "Tea", "Sugar", "Flour", "Lentils")),
+    ("Laundry", "Cleaning", "", ("Detergent", "Sponges", "Bin bags")),
+    ("Study", "Tools", "", ("Batteries", "Printer paper", "Desk lamp bulb", "Tape", "Japanese dictionary", "Dentist letter")),
+) for n in names]
+
+
 def demo_items(now):
     today = datetime.fromtimestamp(now).date()
-    items = [{"id": i, "name": f"Item {i}", "quantity": 1} for i in range(24)]
+    items = [{"id": i, "name": n, "room": room, "category": category, "quantity": 1 + i % 3, "unit": unit}
+             for i, (n, room, category, unit) in enumerate(ITEMS)]
     items += [{"id": 100 + i, "name": n, "wanted": True, "quantity": 0} for i, n in enumerate(["Milk", "Eggs", "Rice", "Coffee"])]
     items += [{"id": 200 + i, "name": n, "quantity": 1, "expiryDate": (today + timedelta(days=d)).isoformat()}
               for i, (n, d) in enumerate([("Yoghurt", 1), ("Spinach", 3)])]
@@ -202,9 +270,16 @@ def demo_events_ahead(now):
     tomorrow = start.replace(hour=0, minute=0) + timedelta(days=1)
     spans = [(start - timedelta(minutes=30), 90, "Study group"), (start + timedelta(hours=2), 60, "Call"),
              (tomorrow + timedelta(hours=9), 120, "Lecture"), (tomorrow + timedelta(hours=14), 60, "Tutorial")]
-    return [support.ics(f"UID:ahead-{i}", f"DTSTART:{at:%Y%m%dT%H%M%S}",
-                        f"DTEND:{at + timedelta(minutes=length):%Y%m%dT%H%M%S}", f"SUMMARY:{title}")
-            for i, (at, length, title) in enumerate(spans)]
+    days = [(6, 9, 60, "Dentist", "12 High Street"), (19, 18, 120, "Dinner with Alex", "Đà Lạt Kitchen"), (33, 8, 600, "Flight to Japan", "Airport")]
+    weekly = tomorrow + timedelta(days=3, hours=18)
+    return [support.ics(f"UID:booked-{i}", f"DTSTART:{tomorrow + timedelta(days=d - 1, hours=at):%Y%m%dT%H%M%S}",
+                        f"DTEND:{tomorrow + timedelta(days=d - 1, hours=at, minutes=length):%Y%m%dT%H%M%S}", f"SUMMARY:{title}",
+                        f"LOCATION:{where}") for i, (d, at, length, title, where) in enumerate(days)] + [
+        support.ics("UID:pilates", f"DTSTART:{weekly - timedelta(weeks=30):%Y%m%dT%H%M%S}",
+                    f"DTEND:{weekly - timedelta(weeks=30, hours=-1):%Y%m%dT%H%M%S}", "RRULE:FREQ=WEEKLY", "SUMMARY:Pilates")] + [
+        support.ics(f"UID:ahead-{i}", f"DTSTART:{at:%Y%m%dT%H%M%S}",
+                    f"DTEND:{at + timedelta(minutes=length):%Y%m%dT%H%M%S}", f"SUMMARY:{title}")
+        for i, (at, length, title) in enumerate(spans)]
 
 
 def demo_deadlines(now):
@@ -246,13 +321,13 @@ def stock_history(store, now, rng):
         for name, path in PATHS:
             paths[(day, name, path, 200)] = rng.randrange(40, 900)
             paths[(day, name, path, 304)] = rng.randrange(0, 300)
-        paths[(day, "xrnloops", "/wp-admin", 404)] = rng.randrange(1, 6)
+        paths[(day, "xrnloop", "/wp-admin", 404)] = rng.randrange(1, 6)
         paths[(day, "xrnrule", "/state", 401)] = rng.randrange(0, 3)
         for ip, reqs, refused in CLIENTS:
             clients[(day, ip)] = (reqs, refused)
         store.set_data_day(day, {
             "calendar": {"bytes": 390000 - offset * 3000, "records": 90 - offset},
-            "xrnloops": {"bytes": 60000 - offset * 500, "records": 900 - offset * 4},
+            "xrnloop": {"bytes": 60000 - offset * 500, "records": 900 - offset * 4},
             "xrnrule": {"bytes": 37000, "records": 60},
         })
     store.add_paths(paths)
@@ -324,9 +399,11 @@ def stock_for_apps(home, log, now):
             with open(os.path.join(top, "updates.xml"), "w", encoding="utf-8") as f:
                 f.write(UPDATES_XML.format(appid=name[0] * 32, name=name, version=extension))
 
-    release("xrnrule-sync", "xrnrule", phone=("0.2.17", 17), extension="2.3.6")
-    release("xrnhome-sync", "xrnhome", phone=("1.1.0", 7))
-    release("xrntube-sync", "xrntube", extension="2.1.10")
+    # What the catalogue says, as after a release: the page shows a Released row only where they differ.
+    release("xrnrule-sync", "xrnrule", phone=(catalogue_version("xrnrule", "Phone"), 41),
+            extension=catalogue_version("xrnrule", "Browser"))
+    release("xrnhome-sync", "xrnhome", phone=(catalogue_version("xrnhome"), 12))
+    release("xrntube-sync", "xrntube", extension=catalogue_version("xrntube"))
     first = datetime.fromtimestamp(now).date() - timedelta(days=89)
     songs = [(*SONGS[i % len(SONGS)][:2], i + 1, SONGS[i % len(SONGS)][2],
               int((datetime.combine(first + timedelta(days=i), datetime.min.time()).timestamp() + 30000) * 1000))
@@ -334,17 +411,112 @@ def stock_for_apps(home, log, now):
     support.make_insta(home, songs)
     log.add(support.USER, [{"app": "xrnmail", "kind": "batch", "at": (now - 1500) * 1000, "value": 3},
                            {"app": "xrnmail", "kind": "state.held", "at": (now - 600) * 1000, "value": 4,
-                            "detail": {"held": 4, "nextBatch": (now + 5400) * 1000}}])
+                            "detail": {"held": 4, "nextBatch": (now + 5400) * 1000}},
+                           # The laptop's privacy check, as laptop-privacy-check posts it (made up): a
+                           # change two days ago, and the same findings again every 20 hours since.
+                           *({"app": "xrnlaptop", "kind": "state.privacy", "at": (now - hours * 3600) * 1000, "value": 2,
+                              "title": "2 changed", "detail": {
+                                  "drift": [["autostart", "new: chat-app.desktop"], ["screen-lock", "after 1800 s"]],
+                                  "checks": 18, "skipped": ["ufw-rules"]}} for hours in (43, 23, 3)),
+                           # What the hub window found installed on the laptop at its start: xrnmail
+                           # reinstalled with its old window still open, xrnsheet a version behind.
+                           *({"app": "xrnlaptop", "kind": f"state.version.{name}", "at": (now - 2400) * 1000,
+                              "detail": detail} for name, detail in (
+                               ("xrncal", {"version": catalogue_version("xrncal", "Laptop"), "running": []}),
+                               ("xrnmail", {"version": catalogue_version("xrnmail", "Laptop"), "running": ["1.2.3"]}),
+                               ("xrnsheet", {"version": "0.4.1", "running": []}),
+                               ("xrnhub", {"version": catalogue_version("xrnhub"), "running": []}),
+                               ("xrnkey", {"version": catalogue_version("xrnkey", "Laptop"), "running": []})))])
     users = os.path.join(home, "{}", "data", "users", support.USER)
-    backup = os.path.join(users.format("xrnloops-sync"), "loop.backup.sqlite")
+    backup = os.path.join(users.format("xrnloop-sync"), "loop.backup.sqlite")
     open(backup, "wb").close()
-    for path, seconds in ((backup, 6 * 3600), (os.path.join(users.format("xrnloops-sync"), "loop.sqlite"), 300),
+    # The laptop's copies of the other databases: xrnimg's a day and more old, the rest this morning's.
+    moni = os.path.join(home, "xrnmoni", "data", "xrnmoni.db")
+    open(moni, "wb").close()
+    copies = [(os.path.join(home, "xrnins", "data", "xrnins.backup.sqlite"), 6 * 3600),
+              (os.path.join(users.format("xrnimg-sync"), "photos.backup.sqlite"), 30 * 3600),
+              (os.path.join(home, "xrnmoni", "data", "xrnmoni.backup.db"), 6 * 3600 + 40)]
+    for path, _ in copies:
+        open(path, "wb").close()
+    for path, seconds in ((backup, 6 * 3600), *copies, (os.path.join(users.format("xrnloop-sync"), "loop.sqlite"), 300),
                           (os.path.join(users.format("xrnrule-sync"), "state.json"), 1200),
                           (os.path.join(users.format("xrnrule-sync"), "events.jsonl"), 1200),
                           (os.path.join(users.format("xrnwal-sync"), "state.json"), 2 * 3600),
                           (os.path.join(users.format("xrnhome-sync"), "state.json"), DAY_S + 3600),
-                          (os.path.join(users.format("xrntube-sync"), "state.json"), 3 * DAY_S)):
+                          (os.path.join(users.format("xrntube-sync"), "state.json"), 3 * DAY_S),
+                          (os.path.join(users.format("xrnmail-sync"), "state.json"), 900),
+                          (os.path.join(users.format("xrnmark-sync"), "bookmarks.json"), 2400)):
         os.utime(path, (now - seconds, now - seconds))
+
+
+def catalogue_version(name, place=None):
+    """The Apps catalogue's number for an app, or for one place where its parts are numbered apart."""
+    version = CATALOGUE[name].version
+    return version if isinstance(version, str) else dict(version)[place]
+
+
+PAGES = [("Dental care basics", "health.example"), ("Periodic table", "chem.example"), ("How to write an essay", "writing.example"),
+         ("Japan in autumn", "travel.example"), ("Unit converter", "tools.example"), ("Student discounts", "uni.example"),
+         ("Phở recipe", "cooking.example"), ("Train timetable", "rail.example"), ("Python docs", "docs.example")]
+
+
+def stock_newer(home, now):
+    """The newer servers' data, made up: the thread choices xrnmail's devices share, xrnmark's
+    bookmarks, xrnimg's library, and files for the two the hub counts without opening (xrnnote's
+    ciphertext, xrnmoni's database)."""
+    rng = random.Random(13)
+    users = os.path.join(home, "{}", "data", "users", support.USER)
+    threads = {f"thread-{i}": {"pinned": True} if i % 4 == 0 else {"snoozeUntil": (now + (i + 1) * 3600) * 1000}
+               for i in range(14)}
+    support.write_json(os.path.join(users.format("xrnmail-sync"), "state.json"),
+                       {"version": 1, "updated": "", "by": "", "data": {"settings": {}, "threads": threads}})
+    nodes = {f"folder-{i}": ("toolbar", title, None) for i, title in enumerate(["Uni", "Reading", "Tools"])}
+    for i in range(64):
+        title, host = PAGES[i] if i < len(PAGES) else (f"Page {i + 1}", "example.test")
+        nodes[f"mark-{i}"] = (f"folder-{i % 3}", title, f"https://{host}/{i + 1}", (now - i * DAY_S) * 1000)
+    support.make_marks(home, nodes, {
+        "phone": ("Phone", (now - 900) * 1000, [("Dentists near me", "https://maps.example/dentists"), ("Weather", "https://weather.example/")]),
+        "laptop": ("Laptop", (now - 120) * 1000, [("Japan rail pass prices", "https://rail.example/pass"), ("New tab", "about:newtab")])})
+
+    def files(folder, count, low, high, newest, spread):
+        os.makedirs(folder, exist_ok=True)
+        for i in range(count):
+            path = os.path.join(folder, f"{i:04d}.bin")
+            with open(path, "wb") as f:
+                f.write(rng.randbytes(rng.randrange(low, high)))
+            at = now - newest - int(spread * i / count)
+            os.utime(path, (at, at))
+
+    files(os.path.join(users.format("xrnnote-sync"), "notes"), 46, 600, 6000, 1800, 80 * DAY_S)
+    open(os.path.join(users.format("xrnnote-sync"), "notes.sqlite"), "wb").close()
+    # xrnmoni as it keeps things: one database and its own users file in data/, installers in downloads/.
+    moni = os.path.join(home, "xrnmoni", "data")
+    files(moni, 3, 20000, 60000, 600, 2 * DAY_S)
+    files(os.path.join(moni, "downloads"), 2, 30000, 90000, 5 * DAY_S, DAY_S)
+    library = users.format("xrnimg-sync")
+    files(os.path.join(library, "originals"), 80, 4000, 16000, 3 * 3600, 120 * DAY_S)
+    taken = [(now - 3 * 3600 - int(120 * DAY_S * i / 80)) * 1000 for i in range(80)]
+    support.make_photos(home, [{"id": f"{i:032x}", "created": at, "taken_utc": at, "tz_min": 600, "place_id": 1 + i // 30, "city_id": 1 + i // 30}
+                               for i, at in enumerate(taken)],
+                        [(f"{i + 1:032x}", title, about, [f"{n:032x}" for n in range(i * 20, i * 20 + 12 + i * 5)])
+                         for i, (title, about) in enumerate([("Japan", "Tokyo and Kyoto"), ("Beach days", ""), ("Alex's birthday", "Dinner in Đà Lạt")])],
+                        [(1, "Sydney", "New South Wales", "Australia"), (2, "Kyoto", "Kyoto", "Japan"), (3, "Đà Lạt", "Lâm Đồng", "Vietnam")])
+
+
+def steady(machine_, now):
+    """The made-up phone's own figures, which a Machine reads from whatever computer runs it: its
+    uptime, load, core count and disk are made up here too, so nothing of that computer shows."""
+    boot = now - 35 * DAY_S
+    about = machine_.about
+
+    def system():
+        wave = math.sin(time.time() / 9000)
+        return {"uptime": int(time.time()) - boot, "load": [round(0.5 + wave * 0.25, 2), 0.48, 0.45], "procs": 412}
+
+    machine_.system = system
+    machine_.about = lambda: {**about(), "cores": 8}
+    machine_.disk = lambda: {"total": 110 * 2**30, "free": 26 * 2**30, "used": 84 * 2**30}
+    return machine_
 
 
 def write_fixtures(folder, port, password):
@@ -356,11 +528,11 @@ def write_fixtures(folder, port, password):
     day = (datetime.now().date() - timedelta(days=1)).isoformat()  # a whole day, with its steps and sleep in
     wanted = {
         "now": "/api/server/now?since=0&feed=1", "history": "/api/server/history?range=24h",
-        "history-service": "/api/server/history?range=24h&service=xrnloops", "services": "/api/server/services",
+        "history-service": "/api/server/history?range=24h&service=xrnloop", "services": "/api/server/services",
         "traffic": "/api/server/traffic?range=7d", "data": "/api/server/data", "security": "/api/server/security",
         "logs": "/api/server/logs?limit=5", "review": "/api/review", "day": f"/api/day?date={day}",
         "apps": "/api/apps", "logstats": "/api/server/logstats?range=24h",
-        "logstats-service": "/api/server/logstats?range=7d&service=xrnloops",
+        "logstats-service": "/api/server/logstats?range=7d&service=xrnloop",
         "logs-quiet": "/api/server/logs?limit=5&routine=0",
     }
 
@@ -481,9 +653,11 @@ def main():
     users = os.path.join(root, "users")
     with open(users, "w") as f:
         f.write(f"{support.USER}:{bcrypt.hashpw(password.encode(), bcrypt.gensalt(4)).decode()}\n")
-    hub = xrnhub.Hub(os.path.join(root, "data"), users, phone.home, os.path.join(support.ROOT, "web"), machine=phone.machine())
+    hub = xrnhub.Hub(os.path.join(root, "data"), users, phone.home, os.path.join(support.ROOT, "web"),
+                     machine=steady(phone.machine(), now))
     stock_history(hub.monitor.store, now, rng)
     stock_health(hub.log, now)
+    stock_newer(phone.home, now)
     stock_for_apps(phone.home, hub.log, now)
     xrnhub.Handler.hub = hub
     server = xrnhub.HubServer(("127.0.0.1", args.port), xrnhub.Handler)

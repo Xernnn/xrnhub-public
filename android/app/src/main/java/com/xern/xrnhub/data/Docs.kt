@@ -408,6 +408,7 @@ data class ReviewDoc(
     val hours: Hours? = null,
     val temptations: Temptations = Temptations(),
     val health: Body? = null,
+    val screen: Screen? = null,
     val trend: Trend? = null,
     val loggedDays: Int = 0,
     val windowDays: Int = 0,
@@ -485,3 +486,17 @@ data class DayDoc(
 
 @Serializable
 data class RestartAnswer(val ok: Boolean = false, val said: String = "")
+
+/**
+ * What a restart's answer says on the service's page. The hub answers JSON; a 200 with anything else
+ * (a page from something in front of it, a body cut short) is a restart that can't be said to have
+ * worked, not a reason to end the app.
+ */
+fun restartWords(name: String, answer: String): String {
+    val said = try {
+        docJson.decodeFromString(RestartAnswer.serializer(), answer)
+    } catch (_: IllegalArgumentException) {
+        return "Restart failed"
+    }
+    return if (said.ok) "${serviceName(name)} restarted" else "Restart failed: ${said.said}"
+}

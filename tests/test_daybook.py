@@ -17,7 +17,7 @@ from hublib.sources import Sources
 
 NOW = datetime(2026, 11, 6, 15, 0)
 WEEK_AGO = date(2026, 10, 31)
-BARE = SimpleNamespace(entry_times={}, entry_notes={})
+BARE = SimpleNamespace(entry_times={}, entry_notes={}, entry_auto={})
 
 
 class Base(unittest.TestCase):
@@ -68,6 +68,18 @@ class HabitLogic(unittest.TestCase):
         self.assertTrue(rows[0]["skipped"])
 
 
+    def test_a_number_habits_skip_is_skipped_never_done_and_never_a_miss(self):
+        # The entry 3 is 0.003 of an amount: under an at-most limit it read as done (a tick on Today
+        # and a higher score), short of an at-least target as a miss (a lower one).
+        base = {"archived": False, "type": 1, "freqNum": 1, "freqDen": 1, "unit": "", "color": 1}
+        at_most = {**base, "id": "m", "name": "Screen", "targetType": 1, "targetValue": 45}
+        at_least = {**base, "id": "l", "name": "Run", "targetType": 0, "targetValue": 2}
+        for h in (at_most, at_least):
+            self.assertEqual(daybook.habit_state(h, daybook.SKIP), {"done": False, "skipped": True, "counts": False}, h["name"])
+        rows = daybook.habit_rows(BARE, [at_most, at_least], {"m": {"2026-11-06": 3}, "l": {"2026-11-06": 3}}, date(2026, 11, 6))
+        self.assertEqual(daybook.habit_score(rows), {"done": 0, "total": 0})
+        self.assertEqual([(r["done"], r["skipped"]) for r in rows], [(False, True), (False, True)])
+
 class Blocks(unittest.TestCase):
     def view(self, block, doc=None):
         return daybook.block_view({"id": "b", "name": "YouTube", **block}, doc or {}, NOW)
@@ -113,6 +125,109 @@ class Blocks(unittest.TestCase):
         self.assertEqual(self.view({"mode": "LOCKDOWN"})["state"], "off")
 
 
+class BlocksAsXrnruleHoldsThem(unittest.TestCase):
+    """Every kind of block reads as xrnrule's engine holds it (BlockEngine.isBlocking, blockReason),
+    the cases of xrnrule's own status page (server/status.test.mjs) over the same shared state. The
+    hub knew daily minutes, schedules and lockdowns only, so it said "open" for a block whose opens
+    were gone, inside blocked hours, on a row-rule break, or with a habit-first limit used up."""
+
+    MIN = 60_000
+    WALL = daybook.ms_of(NOW)
+    TODAY = daybook.day_start_ms(NOW)
+    SESSION = {"b": {"blockId": "b", "startedAtWall": WALL - MIN, "durationMs": 5 * MIN}}
+    PAUSE = {"startedAtWall": WALL - MIN, "durationMs": 15 * MIN}
+    LOCKED = {"untilWall": WALL + 86_400_000, "setAtWall": WALL - 86_400_000}
+
+    def block(self, **over):
+        """A block as the devices write it: every field there."""
+        return {"id": "b", "name": "Feeds", "enabled": True, "mode": "HABIT", "enforcementTier": "SOFT",
+                "schedule": {"activeDays": [1, 2, 3, 4, 5, 6, 7], "activeWindow": None, "moreWindows": []},
+                "dailyAllowanceMs": 0, "sessionMs": 0, "sessionBreakMs": 0, "perDevice": False, "selfPaced": False,
+                "devices": "BOTH", "blockedHours": None, "habitFirst": False, "lock": None, "opensPerDay": 0,
+                "openWaitS": 0, **over}
+
+    def used(self, ms, opens=0, **more):
+        return {"allowance": {"b": {"phone": {"dayStartWall": self.TODAY, "ms": ms, "opens": opens}}}, **more}
+
+    def hours(self, start, end):
+        return {"activeDays": [1, 2, 3, 4, 5, 6, 7],
+                "activeWindow": {"startMinuteOfDay": start * 60, "endMinuteOfDay": end * 60}, "moreWindows": []}
+
+    def state(self, doc, block):
+        return daybook.block_view(block, doc, NOW)["state"]
+
+    def test_the_days_opens_count_like_its_minutes(self):
+        allowance = self.block(mode="ALLOWANCE", opensPerDay=3)
+        self.assertEqual(self.state(self.used(0, 1), allowance), "open")
+        self.assertEqual(self.state(self.used(0, 3), allowance), "blocked")
+        view = daybook.block_view(allowance, self.used(0, 2), NOW)
+        self.assertEqual((view.get("opens"), view.get("opensLimit")), (2, 3))
+        # On a habit block the limit comes first: the opens, then the habit.
+        self.assertEqual(self.state(self.used(0, 1), self.block(opensPerDay=3)), "open")
+        self.assertEqual(self.state(self.used(0, 3), self.block(opensPerDay=3)), "blocked")
+
+    def test_a_habit_blocks_free_minutes_come_first_then_the_habit(self):
+        b = self.block(dailyAllowanceMs=30 * self.MIN)
+        self.assertEqual(self.state(self.used(10 * self.MIN), b), "open")
+        self.assertEqual(self.state(self.used(30 * self.MIN), b), "blocked")
+        self.assertEqual(self.state(self.used(30 * self.MIN, sessions=self.SESSION), b), "open")
+
+    def test_habit_first_and_a_used_up_limit_holds_through_an_unlock(self):
+        b = self.block(dailyAllowanceMs=30 * self.MIN, habitFirst=True)
+        self.assertEqual(self.state(self.used(5 * self.MIN), b), "blocked")
+        self.assertEqual(self.state(self.used(5 * self.MIN, sessions=self.SESSION), b), "open")
+        self.assertEqual(self.state(self.used(30 * self.MIN, sessions=self.SESSION), b), "blocked")
+
+    def test_blocked_hours_hold_outright_and_only_inside_them(self):
+        inside = self.block(mode="ALLOWANCE", dailyAllowanceMs=30 * self.MIN, blockedHours=self.hours(14, 16))
+        self.assertEqual(self.state(self.used(0), inside), "blocked")
+        outside = self.block(mode="ALLOWANCE", dailyAllowanceMs=30 * self.MIN, blockedHours=self.hours(16, 17))
+        self.assertEqual(self.state(self.used(0), outside), "open")
+        # A habit can't open blocked hours.
+        self.assertEqual(self.state({"sessions": self.SESSION}, self.block(blockedHours=self.hours(14, 16))), "blocked")
+
+    def test_a_locked_block_isnt_lifted_by_a_break_or_bought_minutes(self):
+        b = self.block(mode="ALLOWANCE", dailyAllowanceMs=30 * self.MIN)
+        grant = {"b": {"blockId": "b", "startedAtWall": self.WALL - self.MIN, "durationMs": 10 * self.MIN, "deviceId": "phone"}}
+        self.assertEqual(self.state(self.used(30 * self.MIN, pause=self.PAUSE), b), "open")
+        self.assertEqual(self.state(self.used(30 * self.MIN, pause=self.PAUSE), {**b, "lock": self.LOCKED}), "blocked")
+        self.assertEqual(self.state(self.used(30 * self.MIN, overrides=grant), b), "open")
+        self.assertEqual(self.state(self.used(30 * self.MIN, overrides=grant), {**b, "lock": self.LOCKED}), "blocked")
+        # A break doesn't lift a hardcore block, and bought minutes don't open a habit.
+        self.assertEqual(self.state(self.used(30 * self.MIN, pause=self.PAUSE), {**b, "enforcementTier": "HARDCORE"}), "blocked")
+        self.assertEqual(self.state({"overrides": grant}, self.block()), "blocked")
+
+    def test_a_forced_break_in_a_row_holds_until_it_ends(self):
+        b = self.block(mode="ALLOWANCE", dailyAllowanceMs=60 * self.MIN, sessionMs=20 * self.MIN, sessionBreakMs=10 * self.MIN)
+        resting = {"allowance": {"b": {"laptop": {"dayStartWall": self.TODAY, "ms": 20 * self.MIN,
+                                                   "run": {"ms": 20 * self.MIN, "breakUntilWall": self.WALL + 5 * self.MIN}}}}}
+        view = daybook.block_view(b, resting, NOW)
+        self.assertEqual((view["state"], view["until"]), ("blocked", self.WALL + 5 * self.MIN))
+        resting["allowance"]["b"]["laptop"]["run"]["breakUntilWall"] = self.WALL - 1
+        self.assertEqual(self.state(resting, b), "open")
+
+    def test_each_device_its_own_limit_counts_the_one_that_used_most(self):
+        both = {"allowance": {"b": {"phone": {"dayStartWall": self.TODAY, "ms": 20 * self.MIN},
+                                    "laptop": {"dayStartWall": self.TODAY, "ms": 20 * self.MIN}}}}
+        own = self.block(mode="ALLOWANCE", dailyAllowanceMs=30 * self.MIN, perDevice=True)
+        self.assertEqual((self.state(both, own), daybook.block_view(own, both, NOW)["usedMs"]), ("open", 20 * self.MIN))
+        self.assertEqual(self.state(both, {**own, "perDevice": False}), "blocked")
+
+    def test_a_self_paced_unlock_lasts_by_its_use(self):
+        paced = {"b": {"blockId": "b", "selfPaced": True, "startedAtWall": self.TODAY + self.MIN,
+                       "durationMs": 10 * self.MIN, "usedMs": {"phone": 4 * self.MIN}}}
+        self.assertEqual(self.state({"sessions": paced}, self.block()), "open")
+        paced["b"]["usedMs"]["laptop"] = 6 * self.MIN
+        self.assertEqual(self.state({"sessions": paced}, self.block()), "blocked")
+
+    def test_a_schedule_block_opens_only_by_bought_minutes(self):
+        b = self.block(mode="SCHEDULE", schedule=self.hours(14, 16))
+        grant = {"b": {"blockId": "b", "startedAtWall": self.WALL - self.MIN, "durationMs": 10 * self.MIN}}
+        self.assertEqual(self.state({}, b), "blocked")
+        self.assertEqual(self.state({"overrides": grant}, b), "open")
+        self.assertEqual(self.state({}, {**b, "schedule": {**self.hours(14, 16), "activeDays": []}}), "off")
+
+
 class Money(unittest.TestCase):
     def test_spending_in_base_currency(self):
         wallet = {
@@ -146,6 +261,107 @@ class Money(unittest.TestCase):
 
     def test_no_wallet_shows_nothing(self):
         self.assertIsNone(daybook.money_view({}, NOW))
+
+
+class Rollover(unittest.TestCase):
+    """xrnwal's rollover (RolloverTest there): a month's rest of the monthly budget carries into the
+    next, or its overspend comes off it, from the month `rolloverFrom` names."""
+
+    TODAY = datetime(2026, 12, 10, 15, 0)
+
+    def bill(self, y, m, d, cents, kind=0, in_budget=True, ledger=1):
+        return {"id": len(self.bills) + 1, "ledgerId": ledger, "type": kind, "amountCents": cents, "rate": 1.0,
+                "inBudget": in_budget, "atMillis": ms(y, m, d, 12)}
+
+    def setUp(self):
+        # A $1.000 budget; October spent $800 of it (and $300 rent outside it), November $1.100,
+        # December $200 so far. A $50 category budget, which doesn't roll over.
+        self.bills = []
+        for args in ((2026, 9, 20, 150_000), (2026, 10, 3, 50_000), (2026, 10, 18, 30_000, 0, True, 2),
+                     (2026, 10, 1, 30_000, 0, False), (2026, 10, 20, 400_000, 1), (2026, 11, 9, 110_000),
+                     (2026, 12, 2, 20_000)):
+            self.bills.append(self.bill(*args))
+
+    def wallet(self, bills=None, **settings):
+        return {
+            "settings": json.dumps({"baseCurrency": "AUD", **settings}),
+            "ledgers": [{"id": 1, "name": "General"}, {"id": 2, "name": "Trip"}],
+            "accounts": [{}],
+            "budgets": [{"categoryId": None, "amountCents": 100_000}, {"categoryId": 7, "amountCents": 5_000}],
+            "bills": self.bills if bills is None else bills,
+        }
+
+    def carried(self, today, bills=None, **settings):
+        settings = {"rolloverFrom": "2026-10", **settings}
+        w = self.wallet(bills, **settings)
+        return daybook.carried(daybook.wallet_bills(w), daybook.wallet_settings(w), today, 100_000)
+
+    def test_each_month_carries_what_the_months_before_it_left_or_overspent(self):
+        self.assertEqual(self.carried(date(2026, 9, 15)), 0)
+        self.assertEqual(self.carried(date(2026, 10, 15)), 0)
+        self.assertEqual(self.carried(date(2026, 11, 15)), 20_000)  # October left $200
+        self.assertEqual(self.carried(date(2026, 12, 10)), 10_000)  # then November spent $100 over
+        # Into January: December left $800 of its own $1.000, on top of the $100.
+        self.assertEqual(self.carried(date(2027, 1, 5)), 90_000)
+
+    def test_the_months_budget_is_the_set_one_plus_what_was_carried(self):
+        budget = daybook.money_view(self.wallet(rolloverFrom="2026-10"), self.TODAY)
+        b = budget["budget"]
+        self.assertEqual((b["cents"], b["setCents"], b["carriedCents"]), (110_000, 100_000, 10_000))
+        self.assertEqual(budget["budgetCents"], 110_000)  # what the bar widget reads
+        self.assertEqual((b["spentCents"], b["leftCents"]), (20_000, 90_000))
+        # $900 over the 22 days from the 10th to the 31st, today included.
+        self.assertEqual(b["perDayCents"], 90_000 // 22)
+
+    def test_a_start_month_no_calendar_reaches_is_rollover_off(self):
+        # Year 0000 matched the month's pattern, and its accounting month starts in year 0, which
+        # date() refuses: the ValueError took down Today, /api/today, Review and the bar widgets.
+        for settings in ({"rolloverFrom": "0000-06"}, {"rolloverFrom": "0001-01", "belonging": 1}):
+            b = daybook.money_view(self.wallet(**settings), self.TODAY)["budget"]
+            self.assertEqual((b["cents"], b["carriedCents"]), (100_000, 0), settings)
+
+    def test_off_each_month_stands_alone_as_before(self):
+        b = daybook.money_view(self.wallet(), self.TODAY)["budget"]
+        self.assertEqual((b["cents"], b["setCents"], b["carriedCents"], b["leftCents"]), (100_000, 100_000, 0, 80_000))
+        self.assertEqual(b["perDayCents"], 80_000 // 22)
+
+    def test_no_budget_or_budget_off_has_none(self):
+        view = daybook.money_view(self.wallet(rolloverFrom="2026-10", budgetEnabled=False), self.TODAY)
+        self.assertEqual((view["budgetCents"], view["budget"]["cents"], view["budget"]["leftCents"]), (None, None, None))
+        w = self.wallet(rolloverFrom="2026-10")
+        w["budgets"] = [b for b in w["budgets"] if b["categoryId"] is not None]
+        self.assertIsNone(daybook.money_view(w, self.TODAY)["budget"]["cents"])
+
+    def test_a_month_that_cant_be_read_is_off(self):
+        for start in ("December", "2026-13", "2026-1", 202610, None):
+            self.assertEqual(self.carried(date(2026, 12, 10), rolloverFrom=start), 0, start)
+
+    def test_accounting_months_carry_as_the_start_day_places_them(self):
+        # Months start on the 25th: "October" runs from Oct 25 to Nov 24.
+        bills = [self.bill(2026, 10, 24, 99_000), self.bill(2026, 11, 20, 30_000), self.bill(2026, 11, 26, 50_000)]
+        self.assertEqual(self.carried(date(2026, 11, 30), bills, startDay=25), 70_000)
+        # Named by the month after (Belonging): the same days are "November", so from "2026-10" the
+        # month before it (Sep 25 to Oct 24) counts too.
+        self.assertEqual(self.carried(date(2026, 11, 30), bills, startDay=25, belonging=1), 2 * 100_000 - 129_000)
+
+    def test_include_future_counts_this_months_bills_and_the_carried_months_are_all_past(self):
+        # The app also counts a future month's carry, where Include future decides whether bills
+        # after today in the months before count; the hub only asks for today's month, whose carried
+        # months are over, so it is the same either way. This month's own future bills still follow it.
+        later = self.bills + [self.bill(2026, 12, 20, 5_000)]
+        on = daybook.money_view(self.wallet(later, rolloverFrom="2026-10"), self.TODAY)["budget"]
+        off = daybook.money_view(self.wallet(later, rolloverFrom="2026-10", includeFuture=False), self.TODAY)["budget"]
+        self.assertEqual((on["carriedCents"], off["carriedCents"]), (10_000, 10_000))
+        self.assertEqual((on["leftCents"], off["leftCents"]), (85_000, 90_000))
+
+    def test_an_overspend_carried_past_the_budget_leaves_nothing_to_spend(self):
+        # A $2.500 September over a $1.000 budget from September: October starts $500 under nothing.
+        bills = self.bills + [self.bill(2026, 9, 2, 100_000)]
+        view = daybook.money_view(self.wallet(bills, rolloverFrom="2026-09"), datetime(2026, 10, 2, 9))
+        b = view["budget"]
+        self.assertEqual((b["cents"], b["carriedCents"]), (-50_000, -150_000))
+        self.assertLess(b["leftCents"], 0)
+        self.assertEqual(b["perDayCents"], 0)
 
 
 class Budget(unittest.TestCase):
@@ -225,15 +441,29 @@ class Budget(unittest.TestCase):
         self.assertEqual(daybook.bill_date({**bill, "offsetSeconds": 13 * 3600}), date(2026, 11, 6))
 
     def test_home_shows_the_ledger_it_was_left_on_and_the_budget_spans_every_ledger(self):
+        # Since xrnwal 1.1.0 activeLedger is the phone's own view and always 0 in the copy; the ledger
+        # Home shows comes as homeLedger. Reading activeLedger, the hub counted every ledger.
         wallet = self.wallet([
             {"amountCents": 100, "atMillis": ms(2026, 11, 6, 9), "ledgerId": 1},
             {"amountCents": 300, "atMillis": ms(2026, 11, 6, 9), "ledgerId": 2},
-        ], activeLedger=2)
+        ], activeLedger=0, homeLedger=2)
         wallet["ledgers"] = [{"id": 1}, {"id": 2}]
         view = daybook.money_view(wallet, NOW)
         self.assertEqual((view["monthCents"], view["budget"]["spentCents"]), (300, 400))
         wallet["ledgers"] = [{"id": 1}]  # a ledger since deleted: Home shows them all
         self.assertEqual(daybook.money_view(wallet, NOW)["monthCents"], 400)
+
+    def test_a_copy_that_names_no_home_ledger_counts_every_ledger(self):
+        bills = [
+            {"amountCents": 100, "atMillis": ms(2026, 11, 6, 9), "ledgerId": 1},
+            {"amountCents": 300, "atMillis": ms(2026, 11, 6, 9), "ledgerId": 2},
+        ]
+        # From an app before homeLedger. An activeLedger left in an old copy is the phone's view, not Home's.
+        for settings in ({}, {"activeLedger": 2}, {"homeLedger": 0}, {"homeLedger": "2"}, {"homeLedger": True}):
+            wallet = self.wallet(bills, **settings)
+            wallet["ledgers"] = [{"id": 1}, {"id": 2}]
+            view = daybook.money_view(wallet, NOW)
+            self.assertEqual((view["monthCents"], view["todayCents"]), (400, 400), settings)
 
 
 class Home(unittest.TestCase):
@@ -248,6 +478,29 @@ class Home(unittest.TestCase):
         view = daybook.home_view(items, NOW)
         self.assertEqual(view["shopping"], ["Milk"])
         self.assertEqual(view["expiring"], [{"name": "Eggs", "days": 2}])
+
+
+    def test_the_shopping_list_is_the_apps_to_buy(self):
+        # The app's To buy: anything put on the list, and re-buy items that are low or whose stock
+        # has expired, unless snoozed for this trip or never suggested.
+        items = [
+            {"name": "Milk", "wanted": True, "quantity": 0},
+            {"name": "Ran out", "recurring": True, "quantity": 0},
+            {"name": "Down to two", "recurring": True, "quantity": 2, "restockUnits": 2},
+            {"name": "Plenty", "recurring": True, "quantity": 3, "restockUnits": 1},
+            {"name": "Gone off", "recurring": True, "quantity": 2, "expiryDate": "2026-11-01"},
+            {"name": "Not this trip", "recurring": True, "snoozed": True, "quantity": 0},
+            {"name": "Never", "recurring": True, "neverRecommend": True, "quantity": 0},
+            {"name": "Last one nearly empty", "recurring": True, "quantity": 1, "openedPercent": 10},
+            {"name": "Last one half full", "recurring": True, "quantity": 1, "openedPercent": 50},
+            {"name": "Either, open one low", "recurring": True, "quantity": 4, "openedPercent": 15,
+             "restockUnits": 1, "restockPercent": 25, "restockMatch": "any"},
+            {"name": "Either, already rebought", "recurring": True, "quantity": 4, "openedPercent": 15,
+             "restockUnits": 1, "restockPercent": 25, "restockMatch": "any", "openCovered": True},
+            {"name": "One-off ran out", "quantity": 0},
+        ]
+        self.assertEqual(daybook.home_view(items, NOW)["shopping"],
+                         ["Milk", "Ran out", "Down to two", "Gone off", "Last one nearly empty", "Either, open one low"])
 
 
 class Whole(Base):
@@ -278,6 +531,39 @@ class Whole(Base):
         self.assertEqual(view["money"]["todayCents"], 1234)
         self.assertEqual(view["home"]["shopping"], ["Milk"])
 
+    def mark_auto(self, *marks):
+        """xrnloop-sync's database since 2026-12-04: entries.auto names the rule that wrote one."""
+        path = os.path.join(self.home, "xrnloop-sync", "data", "users", USER, "loop.sqlite")
+        db = sqlite3.connect(path)
+        db.execute("ALTER TABLE entries ADD COLUMN auto TEXT NOT NULL DEFAULT ''")
+        for habit_id, day, rule in marks:
+            db.execute("UPDATE entries SET auto = ? WHERE habit = ? AND date = ?", (rule, habit_id, day))
+        db.commit()
+        db.close()
+
+    def test_a_tick_the_server_made_is_marked_with_its_rule(self):
+        self.fill()
+        self.mark_auto(("a", "2026-11-06", "weight"), ("b", "2026-11-05", "weight"))
+        rows = {r["name"]: r for r in daybook.today_view(self.src(), self.log, NOW)["habits"]["items"]}
+        self.assertEqual((rows["Gym"]["auto"], rows["Read"]["auto"]), ("weight", None), "a day with nothing has no mark")
+        day = {r["name"]: r for r in daybook.day_view(self.src(), self.log, NOW, date(2026, 11, 5))["habits"]["items"]}
+        self.assertEqual((day["Gym"]["auto"], day["Read"]["auto"]), (None, "weight"), "a closing to X too")
+
+    def test_a_tick_made_by_hand_or_read_from_an_older_server_has_no_mark(self):
+        self.fill()
+        rows = daybook.today_view(self.src(), self.log, NOW)["habits"]["items"]
+        self.assertEqual([r["auto"] for r in rows], [None, None], "no auto column: an xrnloop-sync from before")
+        self.mark_auto()
+        rows = daybook.today_view(self.src(), self.log, NOW)["habits"]["items"]
+        self.assertEqual([r["auto"] for r in rows], [None, None], "an empty one: entered by hand")
+
+    def test_both_days_say_where_a_tick_goes(self):
+        # xrnloop's own API, on the same origin.
+        self.fill()
+        self.assertEqual(daybook.today_view(self.src(), self.log, NOW)["habits"]["writeTo"], "/xrnloop/api/changes")
+        day = daybook.day_view(self.src(), self.log, NOW, NOW.date())
+        self.assertEqual(day["habits"]["writeTo"], "/xrnloop/api/changes")
+
     def test_the_whole_day_has_the_events_already_over(self):
         self.fill()
         view = daybook.today_view(self.src(), self.log, NOW)
@@ -286,7 +572,7 @@ class Whole(Base):
 
     def test_a_number_written_as_text_by_another_app_shows_less_but_never_fails_today(self):
         # A string where a number belongs, from a bad import or a field changed in xrnhome, xrnrule
-        # or xrnloops, raised TypeError, and the whole Today page said "Can't reach the server".
+        # or xrnloop, raised TypeError, and the whole Today page said "Can't reach the server".
         make_loops(self.home, [habit("a", "Water", type=1, targetValue="2000")], [("a", "2026-11-06", 2500000)])
         make_rule(self.home, {
             "blocks": {"b1": {"id": "b1", "name": "YouTube", "mode": "ALLOWANCE", "dailyAllowanceMs": "1800000"}},
@@ -329,7 +615,7 @@ class Whole(Base):
         self.assertIn("Over already", titles)
         self.assertNotIn("Dinner", titles)
         self.assertEqual(sorted((e["at"] for e in items), reverse=True), [e["at"] for e in items])
-        self.assertEqual({"xrnloops", "xrnrule", "xrnwal", "xrncal"}, {e["app"] for e in items})
+        self.assertEqual({"xrnloop", "xrnrule", "xrnwal", "xrncal"}, {e["app"] for e in items})
 
     def test_a_row_carries_what_a_tick_needs_to_win(self):
         self.fill()
@@ -343,9 +629,39 @@ class Whole(Base):
     def test_streaks_run_through_skips_and_an_open_today(self):
         h = {"type": 0, "targetType": 0, "targetValue": 0, "freqNum": 1, "freqDen": 1}
         per_day = {"2026-11-05": 2, "2026-11-04": 3, "2026-11-03": 2, "2026-11-01": 2}
-        self.assertEqual(daybook.habit_streak(h, per_day, date(2026, 11, 6)), 2)
-        self.assertEqual(daybook.habit_streak(h, {**per_day, "2026-11-06": 2}, date(2026, 11, 6)), 3)
+        self.assertEqual(daybook.habit_streak(h, per_day, date(2026, 11, 6)), 3)
+        self.assertEqual(daybook.habit_streak(h, {**per_day, "2026-11-06": 2}, date(2026, 11, 6)), 4)
         self.assertEqual(daybook.habit_streak(h, per_day, date(2026, 11, 7)), 0)
+
+    def streak_of(self, habit, values):
+        """habit_streak on 2026-11-06 over entries for the 6th, 5th, 4th, … in that order."""
+        per_day = {(date(2026, 11, 6) - timedelta(days=i)).isoformat(): v for i, v in enumerate(values)}
+        return daybook.habit_streak({"freqNum": 1, "freqDen": 1, "targetType": 0, "targetValue": 0, **habit},
+                                    per_day, date(2026, 11, 6))
+
+    def test_a_skip_keeps_an_at_least_number_habits_streak_going(self):
+        # As xrnloop (and Loop 2.3.2, upstream 2ecabbb) now has it: a skip is the entry 3, 0.003 of
+        # an amount, which fell short of "at least 2" and ended the run as a miss would.
+        run = {"type": 1, "targetType": 0, "targetValue": 2}
+        self.assertEqual(self.streak_of(run, [2000, daybook.SKIP, 2000]), 3)
+
+    def test_a_skip_is_a_day_of_the_run_for_every_kind_and_a_miss_ends_each(self):
+        # xrnloop's StreakList, its web app's computeStreaks and xrnrule's LoopRules.streaks make a
+        # streak of days in a row that are done or skipped: done, skip, done is 3 there, and was 2 here.
+        screen = {"type": 1, "targetType": 1, "targetValue": 45}
+        run = {"type": 1, "targetType": 0, "targetValue": 2}
+        yes_no = {"type": 0}
+        # 0.003 is under any limit, so an at-most skip used to count as a day done.
+        self.assertEqual(self.streak_of(screen, [30000, daybook.SKIP, 30000]), 3)
+        self.assertEqual(self.streak_of(yes_no, [daybook.YES_MANUAL, daybook.SKIP, daybook.YES_MANUAL]), 3)
+        self.assertEqual(self.streak_of(run, [2000, 1000, 2000]), 1)
+        self.assertEqual(self.streak_of(run, [2000, -1, 2000]), 1)
+        self.assertEqual(self.streak_of(run, [2000, None, 2000]), 1)
+        self.assertEqual(self.streak_of(yes_no, [daybook.YES_MANUAL, daybook.NO, daybook.YES_MANUAL]), 1)
+        # Skipped today is a day of it too; not entered yet, today is still open.
+        self.assertEqual(self.streak_of(run, [daybook.SKIP, 2000, 2000]), 3)
+        self.assertEqual(self.streak_of(run, [None, 2000, 2000]), 2)
+        self.assertEqual(self.streak_of(yes_no, [daybook.SKIP, daybook.NO]), 1)
 
     def test_an_at_most_habit_counts_a_low_number_and_not_a_blank(self):
         h = {"type": 1, "targetType": 1, "targetValue": 2, "freqNum": 1, "freqDen": 1}
@@ -379,6 +695,23 @@ class Whole(Base):
         needs = daybook.today_view(self.src(), self.log, NOW)["blocks"]["items"][0]["needs"]
         self.assertEqual([(n["text"], n["done"]) for n in needs], [("Gym", True), ("Read", True), ("Tidy", False)])
 
+    def test_a_blocks_habit_item_is_done_as_xrnrule_counts_it(self):
+        # xrnrule's I23 and I36: a check counts only a manual tick (an automatic one only for an item
+        # that counts the goal), never a skip; an "at least" habit one day's share of its goal; an
+        # "at most" habit never opens a block, so it is never done.
+        make_loops(self.home, [habit("a", "Gym"), habit("s", "Stretch"),
+                               habit("m", "Screen", type=1, targetType=1, targetValue=45),
+                               habit("r", "Run", type=1, targetValue=2), habit("w", "Walk", type=1, targetValue=7, freqDen=7)],
+                   [("a", "2026-11-06", 3), ("s", "2026-11-06", 1), ("m", "2026-11-06", 1000),
+                    ("r", "2026-11-06", 1999), ("w", "2026-11-06", 1000)])
+        items = {str(i): {"id": str(i), "blockId": "b1", "text": t, "order": i, "habitId": h, "linkedDay": "TODAY", **extra}
+                 for i, (t, h, extra) in enumerate([("Gym", "a", {}), ("Stretch", "s", {}), ("Stretch goal", "s", {"countsGoal": True}),
+                                                    ("Screen", "m", {}), ("Run", "r", {}), ("Walk", "w", {})])}
+        make_rule(self.home, {"blocks": {"b1": {"id": "b1", "name": "Games", "mode": "HABIT"}}, "items": items})
+        needs = daybook.today_view(self.src(), self.log, NOW)["blocks"]["items"][0]["needs"]
+        self.assertEqual([(n["text"], n["done"]) for n in needs],
+                         [("Gym", False), ("Stretch", False), ("Stretch goal", True), ("Screen", False), ("Run", False), ("Walk", True)])
+
     def test_countdowns_take_named_calendars_only(self):
         make_calendar(self.home, "dl", [
             ics("UID:1", "DTSTART;VALUE=DATE:20261120", "DTEND;VALUE=DATE:20261121", "SUMMARY:Essay"),
@@ -411,6 +744,25 @@ class Whole(Base):
         self.assertEqual(found["stress"], {"min": 20, "avg": 30, "max": 40})
         self.assertIsNone(daybook.day_view(self.src(), self.log, NOW, date(2026, 11, 4))["health"])
 
+    def test_the_weighing_nudge_reads_todays_page(self):
+        make_loops(self.home, [habit("a", "Gym")], [], day_start=3)
+        nudge = next(r for r in rules.starter_rules() if r["id"] == "not-weighed")
+        evening = datetime(2026, 11, 6, 21, 0)
+
+        def fires(now):
+            view = daybook.today_view(self.src(), self.log, now)
+            return rules.evaluate(nudge, rules.facts(view, [], now))[0]
+
+        self.assertFalse(fires(evening))  # nothing was ever weighed
+        weigh = lambda rid, *when: health.write(self.log, USER, {"source": "xrnfit-scale", "upsert": [  # noqa: E731
+            {"id": rid, "kind": "weight", "start": ms(*when), "value": 71.4}]}, now_ms=ms(2026, 11, 6, 12))
+        weigh("a", 2026, 11, 5, 7, 30)
+        self.assertTrue(fires(evening))
+        self.assertTrue(fires(datetime(2026, 11, 7, 1, 0)))  # the day runs to 03:00
+        self.assertFalse(fires(datetime(2026, 11, 6, 19, 0)))
+        weigh("b", 2026, 11, 6, 20, 15)
+        self.assertFalse(fires(evening))
+
     def test_a_day_in_full_leaves_last_night_on_last_night(self):
         make_calendar(self.home, "c", [
             ics("UID:1", "DTSTART:20261105T220000", "DTEND:20261106T010000", "SUMMARY:Late one"),
@@ -439,6 +791,14 @@ class Whole(Base):
         self.assertEqual(by_day["2026-10-15"]["habits"], {"a": False})
         self.assertEqual(by_day["2026-11-04"]["habits"], {"a": True, "b": True})
         self.assertEqual(rows[-1]["day"], date(2026, 11, 5))
+
+    def test_day_table_leaves_a_number_habits_skip_out_of_the_day(self):
+        make_loops(self.home, [habit("a", "Gym"), habit("m", "Screen", type=1, targetType=1, targetValue=45),
+                               habit("l", "Run", type=1, targetValue=2)],
+                   [("a", "2026-11-04", 2), ("m", "2026-11-04", 3), ("l", "2026-11-04", 3),
+                    ("m", "2026-11-03", 30000), ("l", "2026-11-03", 2000)])
+        by_day = {r["day"].isoformat(): r for r in daybook.day_table(self.src(), NOW)}
+        self.assertEqual(by_day["2026-11-04"]["habits"], {"a": True})
 
     def test_a_day_nobody_logged_is_not_a_bad_day(self):
         habits = [habit(f"h{i}", f"H{i}") for i in range(9)]
@@ -523,8 +883,8 @@ class SourceCaches(Base):
     def test_habits_are_read_again_only_when_the_database_changes(self):
         make_loops(self.home, [habit("a", "Gym")], [("a", "2026-11-05", 2)])
         src = Sources(self.home, USER)
-        path = src.path("xrnloops", "loop.sqlite")
-        writer = sqlite3.connect(path)  # as xrnloops' server holds it: WAL, commits not yet checkpointed
+        path = src.path("xrnloop", "loop.sqlite")
+        writer = sqlite3.connect(path)  # as xrnloop's server holds it: WAL, commits not yet checkpointed
         self.addCleanup(writer.close)
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("PRAGMA wal_autocheckpoint=0")
@@ -549,7 +909,7 @@ class SourceCaches(Base):
         # the same mtime, so a read between them can't be kept on the mtime alone.
         make_loops(self.home, [habit("a", "Gym")], [])
         src = Sources(self.home, USER)
-        os.utime(src.path("xrnloops", "loop.sqlite"))  # changed just now
+        os.utime(src.path("xrnloop", "loop.sqlite"))  # changed just now
         with mock.patch.object(sources.sqlite3, "connect", wraps=sqlite3.connect) as opened:
             src.habits()
             src.habits()

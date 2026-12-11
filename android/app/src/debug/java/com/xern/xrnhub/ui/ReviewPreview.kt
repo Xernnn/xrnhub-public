@@ -21,13 +21,21 @@ private fun Day() = PageFrame {
     }
 }
 
-@Preview(widthDp = 390, heightDp = 1900)
+@Preview(widthDp = 390, heightDp = 2500)
 @Composable
 fun ReviewLight() = Review()
 
-@Preview(widthDp = 390, heightDp = 1900, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(widthDp = 390, heightDp = 2500, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun ReviewDark() = Review()
+
+/** Screen time from the phone alone: no device beside each app. */
+@Preview(widthDp = 390, heightDp = 2400)
+@Composable
+fun ReviewPhoneOnly() = PageFrame {
+    val screen = Fake.review.screen!!
+    ReviewBody(Fake.review.copy(screen = screen.copy(devices = screen.devices.take(1), apps = screen.apps.filter { it.device == "phone" })))
+}
 
 @Preview(widthDp = 390, heightDp = 760)
 @Composable

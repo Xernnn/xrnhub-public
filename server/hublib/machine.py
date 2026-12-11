@@ -28,31 +28,31 @@ import subprocess
 from collections import namedtuple
 
 # `program` is what its process runs, by file name, so a copy no supervisor looks after can be found.
-# `formerly` is its runit service, folder and program as they were named before a rename.
-Service = namedtuple("Service", "name runit port health folder restartable program formerly", defaults=(None, None))
-Former = namedtuple("Former", "runit folder program")
+Service = namedtuple("Service", "name runit port health folder restartable program", defaults=(None,))
 
 # The hub can't restart itself mid-answer, and restarting Tailscale or ssh could cut you off from
 # the phone with no way back but walking over to it.
 SERVICES = (
     Service("calendar", "radicale", 5232, "/.web/", "radicale", True, "radicale"),
     Service("xrntube", "xrntube-sync", 5233, "/health", "xrntube-sync", True, "xrntube-sync.py"),
-    Service("xrnloops", "xrnloops-sync", 5234, "/health", "xrnloops-sync", True, "xrnloops-sync.py"),
+    Service("xrnloop", "xrnloop-sync", 5234, "/health", "xrnloop-sync", True, "xrnloop-sync.py"),
     Service("xrnrule", "xrnrule-sync", 5235, "/health", "xrnrule-sync", True, "xrnrule-sync.py"),
     Service("xrnhome", "xrnhome-sync", 5236, "/health", "xrnhome-sync", True, "xrnhome-sync.py"),
-    Service("xrnwal", "xrnwal-sync", 5237, "/health", "xrnwal-sync", True, "xrnwal-sync.py",
-            Former("xrnwallet-sync", "xrnwallet-sync", "xrnwallet-sync.py")),
+    Service("xrnwal", "xrnwal-sync", 5237, "/health", "xrnwal-sync", True, "xrnwal-sync.py"),
     Service("xrnhub", "xrnhub", 5238, "/health", "xrnhub", False, "xrnhub.py"),
-    Service("xrninsta", "xrninsta", 5239, "/health", "xrninsta", True, "xrninsta.py"),
-    Service("xrnnote", "xrnnote-sync", 5241, "/health", "xrnnote-sync", True, "xrnnote-sync.py",
-            Former("xrnnotes-sync", "xrnnotes-sync", "xrnnotes-sync.py")),
-    Service("xrnimg", "xrnimg-sync", 5242, "/health", "xrnimg-sync", True, "xrnimg-sync.py",
-            Former("xrnphotos-sync", "xrnphotos-sync", "xrnphotos-sync.py")),
+    Service("xrnins", "xrnins", 5239, "/health", "xrnins", True, "xrnins.py"),
+    Service("xrnnote", "xrnnote-sync", 5241, "/health", "xrnnote-sync", True, "xrnnote-sync.py"),
+    Service("xrnimg", "xrnimg-sync", 5242, "/health", "xrnimg-sync", True, "xrnimg-sync.py"),
+    Service("xrnmail", "xrnmail-sync", 5243, "/health", "xrnmail-sync", True, "xrnmail-sync.py"),
+    Service("xrnmark", "xrnmark-sync", 5244, "/health", "xrnmark-sync", True, "xrnmark-sync.py"),
+    Service("xrnmoni", "xrnmoni", 5245, "/health", "xrnmoni", True, "xrnmoni.py"),
+    Service("xrndrop", "xrndrop-sync", 5246, "/health", "xrndrop-sync", True, "xrndrop-sync.py"),
+    Service("xrndocs", "xrndocs-sync", 5247, "/health", "xrndocs-sync", True, "xrndocs-sync.py"),
+    Service("xrncards", "xrncards-sync", 5248, "/health", "xrncards-sync", True, "xrncards-sync.py"),
     Service("tailscale", "tailscaled", None, None, None, False, "tailscaled"),
     Service("ssh", "sshd", None, None, None, False, "sshd"),
 )
 BY_NAME = {s.name: s for s in SERVICES}
-FORMER_FOLDERS = {s.folder: s.formerly.folder for s in SERVICES if s.formerly}
 COMMAND_TIMEOUT_S = 8
 RESTART_TIMEOUT_S = 15
 SOCKET_TIMEOUT_S = 2
@@ -113,20 +113,6 @@ def answers(port, path, timeout):
         return False
     finally:
         conn.close()
-
-
-def settled(path, old):
-    """[path], or [old] while only that one is there. A renamed service moves its folders in its
-    own deploy, which can land before the hub's or after it."""
-    if old is not None and not os.path.exists(path) and os.path.exists(old):
-        return old
-    return path
-
-
-def home_folder(home, folder):
-    """Where a service's folder is under [home]: ~/<folder>, or its old name until it moves."""
-    old = FORMER_FOLDERS.get(folder)
-    return settled(os.path.join(home, folder), os.path.join(home, old) if old else None)
 
 
 def read_text(path):
@@ -255,17 +241,11 @@ class Machine:
 
     # ---- services --------------------------------------------------------------------------------
 
-    def runit_path(self, service, *where):
-        """A runit folder of [service] under $PREFIX/<where>, by its old name until it moves."""
-        top = os.path.join(self.prefix, *where)
-        old = os.path.join(top, service.formerly.runit) if service.formerly else None
-        return settled(os.path.join(top, service.runit), old)
-
     def service_dir(self, service):
-        return self.runit_path(service, "var", "service")
+        return os.path.join(self.prefix, "var", "service", service.runit)
 
     def log_dir(self, service):
-        return self.runit_path(service, "var", "log", "sv")
+        return os.path.join(self.prefix, "var", "log", "sv", service.runit)
 
     def service(self, service):
         """runit's view: `state` is "run", "down" or "missing"."""

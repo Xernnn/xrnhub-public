@@ -2,8 +2,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
+const { scratchDir } = require('./scratch')
 const { Logins } = require('../logins')
 const { Store } = require('../store')
 
@@ -14,7 +14,7 @@ function fakeKeyring(open = true) {
 }
 
 function setup(open = true) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrnhub-desktop-'))
+  const dir = scratchDir('desktop')
   const keyring = fakeKeyring(open)
   const store = new Store(dir, keyring)
   return { dir, keyring, store, logins: new Logins(store) }
@@ -146,4 +146,17 @@ test('a damaged settings file is read as empty, not a crash', () => {
   const store = new Store(dir, keyring)
   assert.equal(store.get('address'), null)
   assert.equal(store.login('sync'), null)
+})
+
+test('a password typed while a device login stands in for it answers the box but isn\'t kept', () => {
+  const { store } = setup()
+  const logins = new Logins(store, group => group !== 'sync')
+  const box = recorder()
+  logins.challenge(`${ORIGIN}/xrnhome/`, 'sync', 'xrnhome', box.callback)
+  assert.deepEqual(logins.answer('me', 'typed'), { kept: false, next: null })
+  assert.deepEqual(box.calls, [['me', 'typed']])
+  assert.equal(store.login('sync'), null)
+  const calendar = recorder()
+  logins.challenge(`${ORIGIN}/xrntube/`, 'calendar', 'Radicale', calendar.callback)
+  assert.equal(logins.answer('me', 'cal').kept, true)
 })

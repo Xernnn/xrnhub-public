@@ -10,7 +10,7 @@ The same rules hold everywhere (docs/api.md has the whole list):
 
 - A moment is ISO 8601 with this machine's offset, "2026-11-15T16:04:00+11:00". A whole day is
   "2026-11-15".
-- `from` and `to` are days, both included. Habits count habit days, which start at xrnloops' day
+- `from` and `to` are days, both included. Habits count habit days, which start at xrnloop's day
   start hour; everything else counts days on this machine's clock.
 - Money is whole cents beside its currency code.
 - Every answer is an object, so a field can be added without breaking a caller.
@@ -23,11 +23,11 @@ import os
 import re
 from datetime import date, datetime, time, timedelta
 
-from . import daybook, health
+from . import daybook, health, search
 from .daybook import (
     base_currency, bill_base_cents, block_needs, block_view, habit_day, habit_done, habit_streak, number, round_half_up,
 )
-from .sources import insta_songs
+from .sources import insta_db, insta_songs
 
 VERSION = 1
 MAX_CALENDAR_DAYS = 400  # repeating events are worked out for every day asked for
@@ -35,6 +35,10 @@ MAX_HEALTH_DAYS = 400
 MAX_HEART_DAYS = 7  # a sample a minute is 10,000 a week
 MAX_STEP_BUCKETS = 10_000  # a week by the minute, or 56 days by the half hour with room to spare
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# The days a range may name. Past either end the answers ran into what a clock can't do (year 1 has
+# no timestamp, 9999-12-31 has no next day) or worked out a repeating event for every day up to a
+# far year; well inside both is every day anyone has records for.
+FIRST_DAY, LAST_DAY = date(1900, 1, 1), date(2100, 12, 31)
 MARKS = {daybook.NO: "no", daybook.YES_AUTO: "auto", daybook.YES_MANUAL: "yes", daybook.SKIP: "skip"}
 BILL_TYPES = {0: "expense", 1: "income", 2: "transfer"}
 CATEGORY_TYPES = {0: "expense", 1: "income"}
@@ -106,9 +110,12 @@ def day_param(ask, name, fallback):
     if not DAY.fullmatch(text):
         raise BadRequest(f"{name} must be a day, as 2026-11-15")
     try:
-        return date.fromisoformat(text)
+        day = date.fromisoformat(text)
     except ValueError:
         raise BadRequest(f"{name} isn't a day there is") from None
+    if not FIRST_DAY <= day <= LAST_DAY:
+        raise BadRequest(f"{name} must be from {FIRST_DAY} to {LAST_DAY}")
+    return day
 
 
 def day_range(ask, today, back, ahead=0, most=None):
@@ -145,14 +152,14 @@ def index(ask):
     habits, _, start_hour = src.habits()
     wallet = src.wallet()
     rule = src.rule_state()
-    loops = src.path("xrnloops", "loop.sqlite")
+    loops = src.path("xrnloop", "loop.sqlite")
     return {
         "version": VERSION,
         "user": ask.user,
         "now": local(ask.now),
         "dayStartHour": start_hour,
         "sources": {
-            "habits": {"from": "xrnloops", "habits": len(habits), "updated": updated(loops, loops + "-wal")},
+            "habits": {"from": "xrnloop", "habits": len(habits), "updated": updated(loops, loops + "-wal")},
             "calendar": {
                 "from": "Radicale", "ready": src.calendar.ready, "calendars": len(src.calendar.calendars),
                 "updated": moment(src.calendar.swept_at * 1000) if src.calendar.ready else None,
@@ -165,12 +172,16 @@ def index(ask):
                 "from": "xrnhome", "items": len(src.inventory()), "updated": updated(src.path("xrnhome", "state.json")),
             },
             "songs": {
-                "from": "xrninsta", "songs": len(insta_songs(src.home)[0]) if ask.owner else 0,
+                "from": "xrnins", "songs": len(insta_songs(src.home)[0]) if ask.owner else 0,
                 "updated": updated(*insta_files(src.home)) if ask.owner else None,
             },
             "blocks": {
                 "from": "xrnrule", "blocks": len(dicts(rule.get("blocks"))),
                 "updated": updated(src.path("xrnrule", "state.json"), src.path("xrnrule", "events.jsonl")),
+            },
+            "screenTime": {
+                "from": "xrnrule", "devices": sorted(d for d in usage_days(src.rule_usage())),
+                "updated": updated(src.path("xrnrule", "usage.json")),
             },
             "health": health_source(ask),
         },
@@ -293,13 +304,16 @@ def good_rate(value):
 
 class Wallet:
     """The wallet's records with names put in, and balances worked out as the app does
-    (Snapshot.kt's balance(), effectOn() and depositsInto()). If one changes there, change it here."""
+    (Snapshot.kt's balance(), adjustmentsOf(), effectOn(), depositsInto() and depositsOutOf()). If one changes there,
+    change it here."""
 
     def __init__(self, doc):
         self.doc = doc
         self.base = base_currency(doc)
         self.rates = {r.get("code"): good_rate(r.get("rate")) for r in listed(doc, "rates")}
         self.accounts = listed(doc, "accounts")
+        self.adjustments = [a for a in listed(doc, "adjustments")
+                            if isinstance(a.get("atMillis"), (int, float)) and not isinstance(a.get("atMillis"), bool)]
         self.bills = [b for b in listed(doc, "bills") if isinstance(b.get("atMillis"), (int, float))]
         self.categories = {c.get("id"): c for c in listed(doc, "categories")}
         self.account_names = {a.get("id"): text(a.get("name")) for a in self.accounts}
@@ -346,21 +360,53 @@ class Wallet:
                 total += self.landed(bill, account)
         return total
 
-    def deposits_into(self, account):
+    def plan_in_account(self, cents, plan, account):
+        """A plan's [cents] in [account]'s currency, at today's rates (Snapshot.inAccount)."""
+        if cents == 0 or plan.get("currency") == account.get("currency"):
+            return cents
+        return round_half_up(round_half_up(cents * self.rate(plan.get("currency"))) * (1.0 / self.rate(account.get("currency"))))
+
+    def deposits_into(self, account, after=None):
+        """What savings plans paid into [account]; with [after] (epoch ms), only what came after then."""
         total = 0
         deposits = listed(self.doc, "deposits")
         for plan in listed(self.doc, "plans"):
             if plan.get("accountId") != account.get("id"):
                 continue
-            cents = sum(number(d.get("amountCents")) for d in deposits if d.get("planId") == plan.get("id"))
-            if plan.get("currency") == account.get("currency"):
-                total += cents
-            else:
-                total += round_half_up(round_half_up(cents * self.rate(plan.get("currency"))) * (1.0 / self.rate(account.get("currency"))))
+            cents = sum(number(d.get("amountCents")) for d in deposits if d.get("planId") == plan.get("id")
+                        and (after is None or number(d.get("atMillis")) > after))
+            total += self.plan_in_account(cents, plan, account)
         return total
 
+    def deposits_out_of(self, account, after=None):
+        """What savings plan deposits took out of [account], the one each names as paid from
+        (fromAccountId), in its own currency; with [after], only what was taken after then. A deposit
+        from before deposits named one (no fromAccountId) took nothing out."""
+        total = 0
+        deposits = listed(self.doc, "deposits")
+        for plan in listed(self.doc, "plans"):
+            cents = sum(number(d.get("amountCents")) for d in deposits
+                        if d.get("planId") == plan.get("id") and d.get("fromAccountId") == account.get("id")
+                        and (after is None or number(d.get("atMillis")) > after))
+            total += self.plan_in_account(cents, plan, account)
+        return total
+
+    def latest_correction(self, account):
+        """The account's newest balance correction (the latest moment, then the highest id), or None."""
+        mine = [a for a in self.adjustments if a.get("accountId") == account.get("id")]
+        return max(mine, key=lambda a: (a["atMillis"], number(a.get("id")))) if mine else None
+
     def balance(self, account):
-        return number(account.get("openingCents")) + sum(self.effect_on(b, account) for b in self.bills) + self.deposits_into(account)
+        """The opening balance and every bill and deposit, in or out, or, once the balance has been corrected in
+        the wallet, the latest correction and only what came after it. A bill at the very moment of
+        the correction was already in it."""
+        latest = self.latest_correction(account)
+        if latest is None:
+            return (number(account.get("openingCents")) + sum(self.effect_on(b, account) for b in self.bills)
+                    + self.deposits_into(account) - self.deposits_out_of(account))
+        at = latest["atMillis"]
+        return (number(latest.get("afterCents")) + sum(self.effect_on(b, account) for b in self.bills if b["atMillis"] > at)
+                + self.deposits_into(account, at) - self.deposits_out_of(account, at))
 
 
 def month_start_day(doc):
@@ -429,7 +475,7 @@ def money(ask):
         })
     deposits = listed(w.doc, "deposits")
     savings = [{
-        "name": text(p.get("name")), "targetCents": number(p.get("targetCents")), "currency": text(p.get("currency"), w.base),
+        "id": p.get("id"), "name": text(p.get("name")), "targetCents": number(p.get("targetCents")), "currency": text(p.get("currency"), w.base),
         "savedCents": number(p.get("startCents")) + sum(number(d.get("amountCents")) for d in deposits if d.get("planId") == p.get("id")),
         "account": w.account_names.get(p.get("accountId")), "note": text(p.get("note")),
     } for p in listed(w.doc, "plans")]
@@ -448,15 +494,20 @@ def money(ask):
 
 
 @route("/api/v1/money/transactions", "expenses, income and transfers in a range, with totals",
-       "from, to (default: the last 30 days)")
+       "from, to (default: the last 30 days); or id, for one transaction whenever it was")
 def transactions(ask):
     w = Wallet(ask.src.wallet())
-    first, last = day_range(ask, ask.now.date(), back=29)
-    lo, hi = ms_at(first), ms_at(last + timedelta(days=1))
+    one = ask.query("id", "")
+    if one:
+        bills = [b for b in w.bills if str(b.get("id")) == one]
+        at = moment(bills[0]["atMillis"]) if bills else None
+        first = last = date.fromisoformat(at[:10]) if at else ask.now.date()
+    else:
+        first, last = day_range(ask, ask.now.date(), back=29)
+        lo, hi = ms_at(first), ms_at(last + timedelta(days=1))
+        bills = sorted((b for b in w.bills if lo <= b["atMillis"] < hi), key=lambda b: b["atMillis"])
     out, spent, earned = [], 0, 0
-    for b in sorted(w.bills, key=lambda b: b["atMillis"]):
-        if not lo <= b["atMillis"] < hi:
-            continue
+    for b in bills:
         kind = BILL_TYPES.get(b.get("type"), "unknown")
         category, parent = w.category(b.get("categoryId"))
         in_base = bill_base_cents(b)
@@ -493,7 +544,7 @@ def inventory(ask):
             "id": text(item.get("id")), "name": text(item.get("name")), "room": text(item.get("room")),
             "category": text(item.get("category")), "quantity": number(item.get("quantity")), "unit": text(item.get("unit")),
             "openedPercent": number(item.get("openedPercent"), None), "expires": text(item.get("expiryDate"), None),
-            "onShoppingList": bool(item.get("wanted")) and not item.get("snoozed"),
+            "onShoppingList": daybook.on_buy_list(item, ask.now.date()),
             "restocksItself": bool(item.get("recurring")), "note": text(item.get("note")),
             "created": text(item.get("createdAt"), None), "updated": text(item.get("updatedAt"), None),
             "hasPhoto": bool(item.get("photo")),
@@ -510,11 +561,11 @@ def inventory(ask):
 
 
 def insta_files(home):
-    path = os.path.join(home, "xrninsta", "data", "xrninsta.sqlite")
+    path = insta_db(home)
     return path, path + "-wal"
 
 
-@route("/api/v1/songs", "the song-of-the-day list (xrninsta): each day's song, and what's on hold")
+@route("/api/v1/songs", "the song-of-the-day list (xrnins): each day's song, and what's on hold")
 def songs(ask):
     found, held = insta_songs(ask.src.home) if ask.owner else ([], [])
     out = [{
@@ -549,7 +600,9 @@ def blocks(ask):
         out.append({
             "id": text(b.get("id")), "name": view["name"], "enabled": b.get("enabled") is not False,
             "mode": text(b.get("mode"), "HABIT").lower(), "state": view["state"],
-            "usedMs": view["usedMs"], "limitMs": view["limitMs"] or None, "until": moment(view["until"]) if view["until"] else None,
+            "usedMs": view["usedMs"], "limitMs": view["limitMs"] or None,
+            "opens": view["opens"], "opensLimit": view["opensLimit"] or None,
+            "until": moment(view["until"]) if view["until"] else None,
             "apps": strings(b.get("targetPackages")), "sites": strings(b.get("targetSites")),
             "exceptSites": strings(b.get("exceptSites")), "desktopApps": strings(b.get("targetDesktopApps")),
             "needs": [{**n, "habitName": names.get(n["habit"])} for n in block_needs(b, doc, found, entries, day)],
@@ -586,6 +639,51 @@ def block_events(ask):
     return {"from": first.isoformat(), "to": last.isoformat(), "events": [r for _, r in out]}
 
 
+def usage_days(doc):
+    """{device: {day: use}} out of xrnrule's usage.json, only what has that shape."""
+    days = doc.get("days") if isinstance(doc, dict) else None
+    return {d: v for d, v in days.items() if isinstance(d, str) and isinstance(v, dict)} if isinstance(days, dict) else {}
+
+
+def figures(value):
+    """{key: ms} of whole, non-negative figures, most first."""
+    if not isinstance(value, dict):
+        return []
+    found = [(k, ms) for k, ms in value.items()
+             if isinstance(k, str) and isinstance(ms, int) and not isinstance(ms, bool) and ms >= 0]
+    return sorted(found, key=lambda kv: (-kv[1], kv[0]))
+
+
+@route("/api/v1/screen-time", "time per app and site, a day at a time, on each device that counts it (xrnrule: the laptop and the phone)",
+       "from, to (default: the last 7 days; xrnrule keeps 120), device")
+def screen_time(ask):
+    first, last = day_range(ask, ask.now.date(), back=6)
+    want = ask.query("device", "")
+    doc = ask.src.rule_usage()
+    names = doc.get("names") if isinstance(doc.get("names"), dict) else {}
+    out = []
+    for device, by_day in usage_days(doc).items():
+        if want and device != want:
+            continue
+        for name, use in by_day.items():
+            if not isinstance(name, str) or not DAY.fullmatch(name) or not isinstance(use, dict):
+                continue
+            try:
+                day = date.fromisoformat(name)
+            except ValueError:
+                continue
+            if not first <= day <= last:
+                continue
+            apps = figures(use.get("apps"))
+            out.append({
+                "day": name, "device": device, "totalMs": sum(ms for _, ms in apps),
+                "apps": [{"id": a, "name": text(names.get(a), a), "ms": ms} for a, ms in apps],
+                "sites": [{"host": h, "ms": ms} for h, ms in figures(use.get("sites"))],
+            })
+    out.sort(key=lambda r: (r["day"], r["device"]))
+    return {"from": first.isoformat(), "to": last.isoformat(), "days": out}
+
+
 # ---- the hub's own log -------------------------------------------------------------------------
 
 
@@ -616,7 +714,7 @@ def sleep_record(day, source, start, end, stages):
     }
 
 
-def weighing(at, kg, impedance, source=None, body=None):
+def weighing(at, kg, impedance, source=None, body=None, rid=None):
     rec = {"at": moment(at), "kg": kg}
     if impedance is not None:
         rec["impedance"] = impedance
@@ -624,6 +722,8 @@ def weighing(at, kg, impedance, source=None, body=None):
         rec["source"] = source
     if body:
         rec["body"] = body
+    if rid is not None:  # with its source, what POST /api/health/delete takes
+        rec["id"] = rid
     return rec
 
 
@@ -719,6 +819,12 @@ def health_steps(ask):
     found = health.step_buckets(ask.log.db(ask.user), first.isoformat(), last.isoformat(), every)
     return {"from": first.isoformat(), "to": last.isoformat(), "every": every,
             "buckets": [[at, steps] for at, steps in found]}
+
+
+@route("/api/v1/search", "everything found by its words: calendar, money, home, habits, bookmarks, open tabs, photos, songs",
+       "q (what to find), source (one of them alone), limit (results a source: 5, or 50 with source, the most)")
+def searched(ask):
+    return search.endpoint(ask)
 
 
 @route("/api/v1/health/sleep", "each sleep with its stages", "from, to (default: the last 30 days)")

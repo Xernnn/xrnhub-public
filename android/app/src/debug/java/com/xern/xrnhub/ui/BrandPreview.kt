@@ -43,7 +43,7 @@ import com.xern.xrnhub.data.incidentLanes
 @Composable
 private fun Top() = HubTheme {
     Column(Modifier.background(colors.bg)) {
-        TopBar {}
+        TopBar(signOut = {})
         Box(Modifier.fillMaxWidth().height(12.dp))
     }
 }

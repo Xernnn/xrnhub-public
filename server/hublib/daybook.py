@@ -1,18 +1,19 @@
 """What a day looks like across every app: today's page, one day in full, and the table the long
 view reads.
 
-Days are habit days, as in xrnloops and xrnrule: 01:30 still belongs to the day before when the
+Days are habit days, as in xrnloop and xrnrule: 01:30 still belongs to the day before when the
 day starts at 03:00. Everything takes `now` as an argument (a naive local datetime), so the tests
 can stand on any day.
 """
 import calendar
 import math
+import re
 from datetime import date, datetime, timedelta
 
 from . import health
 from .sources import days_between, parse_day
 
-# xrnloops' entry values, the same as xrnrule's HabitEntry.
+# xrnloop's entry values, the same as xrnrule's HabitEntry.
 NO, YES_AUTO, YES_MANUAL, SKIP = 0, 1, 2, 3
 EXPENSE, INCOME = 0, 1
 EXPIRY_DAYS = 7
@@ -21,6 +22,7 @@ RECENT_DAYS = 14  # the strip above the habits: far enough back to catch up on a
 COUNTDOWN_WORDS = ("deadline", "birthday", "payment", "exam")  # calendars worth counting down to
 COUNTDOWN_DAYS = 90
 COUNTDOWN_SHOW = 5
+TICKS_TO = "/xrnloop/api/changes"  # where the page sends a tick: xrnloop's own API, on this origin
 
 
 def number(value, fallback=0):
@@ -53,32 +55,42 @@ def is_daily(habit):
 
 def habit_state(habit, value):
     """A day's mark on a habit. Not daily, it counts only when done; skipped, it doesn't count at
-    all: neither lowers the score."""
-    done = habit_done(habit, value)
-    skipped = habit["type"] == 0 and value == SKIP
+    all: neither lowers the score. A skip is the entry 3 for every kind of habit, never an amount:
+    as 0.003 it sat under any at-most limit (done) and short of any at-least target (missed)."""
+    skipped = streak_skip(value)
+    done = habit_done(habit, value) and not skipped
     return {"done": done, "skipped": skipped, "counts": (done or is_daily(habit)) and not skipped}
 
 
+def streak_skip(value):
+    """Whether a day's entry is a skip as a streak reads it, whatever the habit's kind. Loop keeps a
+    skip as the entry 3, which a number habit reads as 0.003 of its amount: short of any "at least"
+    target, under any "at most" limit. Loop 2.3.2 (upstream 2ecabbb) lets it through a number habit's
+    streak too, as xrnloop does on the phone and the web, so it is looked at before the amount."""
+    return value == SKIP
+
+
 def habit_streak(habit, per_day, day):
-    """Days in a row up to [day]. A skip neither breaks nor adds, and a day not done yet is still
-    open, so it doesn't end the run behind it."""
+    """Days in a row up to [day], done or skipped, for any kind of habit: a skip is a day of the run,
+    as xrnloop's streaks (on the phone and the web) and xrnrule's count it. A day not entered yet is
+    still open, so it doesn't end the run behind it."""
     if not is_daily(habit):
         return 0
     run = 0
     when = day
-    if not habit_done(habit, per_day.get(when.isoformat())):
+    value = per_day.get(when.isoformat())
+    if not (streak_skip(value) or habit_done(habit, value)):
         when -= timedelta(days=1)
     while True:
         value = per_day.get(when.isoformat())
-        if habit_done(habit, value):
-            run += 1
-        elif not (habit["type"] == 0 and value == SKIP):
+        if not (streak_skip(value) or habit_done(habit, value)):
             return run
+        run += 1
         when -= timedelta(days=1)
 
 
 def habit_rows(src, habits, entries, day):
-    """The list for a day, with what the page needs to write a tick back through xrnloops."""
+    """The list for a day, with what the page needs to write a tick back through xrnloop."""
     key = day.isoformat()
     rows = []
     for h in habits:
@@ -99,6 +111,9 @@ def habit_rows(src, habits, entries, day):
             "value": value,
             "notes": src.entry_notes.get((h["id"], key), ""),
             "mtime": src.entry_times.get((h["id"], key), 0),
+            # The rule xrnloop's server wrote this day with ("weight", "calendar", ...), or None
+            # when it was entered by hand: the page marks it, so a wrong one stands out.
+            "auto": src.entry_auto.get((h["id"], key)),
             "streak": habit_streak(h, per_day, day),
         })
     return rows
@@ -134,11 +149,12 @@ def day_start_ms(now):
 
 
 def window_active(days, window, now):
+    days = days if isinstance(days, list) else []
     iso = now.isoweekday()
-    if not window:
+    if not isinstance(window, dict):
         return iso in days
     minute = now.hour * 60 + now.minute
-    lo, hi = window.get("startMinuteOfDay", 0), window.get("endMinuteOfDay", 0)
+    lo, hi = number(window.get("startMinuteOfDay")), number(window.get("endMinuteOfDay"))
     if lo <= hi:
         return iso in days and lo <= minute < hi
     if minute >= lo:
@@ -149,54 +165,133 @@ def window_active(days, window, now):
 
 
 def schedule_active(schedule, now):
-    schedule = schedule or {}
-    if window_active(schedule.get("activeDays") or [1, 2, 3, 4, 5, 6, 7], schedule.get("activeWindow"), now):
+    """BlockEngine.scheduleActive (I20, I30): any of its windows; one past midnight belongs to the day
+    it starts on. No schedule is every day, all day; days left empty are none."""
+    schedule = schedule if isinstance(schedule, dict) else {}
+    days = schedule.get("activeDays")
+    if window_active([1, 2, 3, 4, 5, 6, 7] if days is None else days, schedule.get("activeWindow"), now):
         return True
-    return any(window_active(w.get("days") or [], w.get("window"), now) for w in schedule.get("moreWindows") or [])
+    more = schedule.get("moreWindows")
+    return any(window_active(w.get("days"), w.get("window"), now)
+               for w in (more if isinstance(more, list) else []) if isinstance(w, dict))
+
+
+def rules_of(block):
+    """xrnrule's Block's derived rules (Model.kt hasRowRule, hasLimit, limitComesFirst; I32, I44):
+    its mode, daily minutes, opens a day, whether it has a row rule and a limit, and whether its
+    free minutes or opens come before its habit."""
+    mode = block.get("mode") or "HABIT"
+    daily = number(block.get("dailyAllowanceMs"))
+    opens = number(block.get("opensPerDay"))
+    row = mode in ("ALLOWANCE", "HABIT") and number(block.get("sessionMs")) > 0 and number(block.get("sessionBreakMs")) > 0
+    has_limit = mode == "ALLOWANCE" or (mode == "HABIT" and (daily > 0 or row or opens > 0))
+    limit_first = mode == "HABIT" and (daily > 0 or opens > 0) and not block.get("habitFirst")
+    return mode, daily, opens, row, has_limit, limit_first
+
+
+def local_day(wall_ms):
+    """The local date [wall_ms] falls on, or None for a time no clock reaches."""
+    try:
+        return datetime.fromtimestamp(wall_ms / 1000).date()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def block_uses(doc, block):
+    """Each device's report of its use of [block] (§2.4): its day, minutes, opens and run in a row."""
+    allowance = doc.get("allowance")
+    found = allowance.get(block.get("id")) if isinstance(allowance, dict) else None
+    return [u for u in found.values() if isinstance(u, dict)] if isinstance(found, dict) else []
+
+
+def use_today(doc, block, now):
+    """Today's minutes and opens of [block] (I19, I52): every device's together, or, each device its
+    own (I33), the one that has used the most."""
+    today = now.date()
+    uses = [u for u in block_uses(doc, block) if local_day(number(u.get("dayStartWall"))) == today]
+    add = max if block.get("perDevice") else (lambda a, b: a + b)
+    ms, opens = 0, 0
+    for u in uses:
+        ms, opens = add(ms, number(u.get("ms"))), add(opens, number(u.get("opens")))
+    return ms, opens
 
 
 def block_view(block, doc, now):
-    """One block for the page: its state, and its use if it has a limit. A short read of what
-    xrnrule's own status page works out; xrnrule's engine stays the judge of what's blocked."""
+    """One block for the page: its state, its use today (minutes and opens), and when what holds it
+    or opens it now ends. The state is xrnrule's own status page's (server/web/blocks.js
+    blockStatus), which reads the shared state by the engine's rules (BlockEngine.isBlocking and
+    blockReason): breaks, lockdowns, blocked hours, the row rule's forced break, the day's minutes
+    and opens, and a HABIT block's free minutes coming before its habit (I19, I25, I32, I44, I50,
+    I52). What only a device knows isn't in the shared state (a wait before an app opens, I53;
+    which device it is, I42), so a block reads as it holds on the devices it names."""
     wall = ms_of(now)
-    today = day_start_ms(now)
     bid = block.get("id")
-    uses = [u for u in ((doc.get("allowance") or {}).get(bid) or {}).values() if isinstance(u, dict)]
-    used = sum(number(u.get("ms")) for u in uses if u.get("dayStartWall") == today)
-    limit = number(block.get("dailyAllowanceMs"))
-    view = {"name": str(block.get("name") or ""), "usedMs": used, "limitMs": limit, "until": None}
-    mode = block.get("mode") or "HABIT"
-    pause = doc.get("pause")
-    session = (doc.get("sessions") or {}).get(bid)
-    override = (doc.get("overrides") or {}).get(bid)
-    lockdown = (doc.get("lockdowns") or {}).get(bid)
+    mode, daily, opens, row, has_limit, limit_first = rules_of(block)
+    used_ms, used_opens = use_today(doc, block, now)
+    view = {"name": str(block.get("name") or ""), "usedMs": used_ms, "limitMs": daily,
+            "opens": used_opens, "opensLimit": opens}
 
-    def until(item):
+    def of(key):
+        found = doc.get(key)
+        item = found.get(bid) if isinstance(found, dict) else None
+        return item if isinstance(item, dict) else {}
+
+    def ends(item):
+        """When a break, lockdown, unlock or bought minutes end, if that's still to come; else 0."""
         item = item if isinstance(item, dict) else {}
         end = number(item.get("startedAtWall")) + number(item.get("durationMs"))
         return end if end > wall else 0
 
+    def state(name, until=0):
+        return {**view, "state": name, "until": until or None}
+
     if block.get("enabled") is False:
-        return {**view, "state": "off"}
+        return state("off")
+    lock = block.get("lock")
+    locked = isinstance(lock, dict) and wall < number(lock.get("untilWall"))  # I39
+    # I25, I50: a break lifts a SOFT block that is neither a lockdown nor locked.
+    pause = ends(doc.get("pause"))
+    if pause and (block.get("enforcementTier") or "SOFT") == "SOFT" and mode != "LOCKDOWN" and not locked:
+        return state("open", pause)
     if mode == "LOCKDOWN":
-        end = until(lockdown)
-        return {**view, "state": "blocked" if end else "off", "until": end or None}
-    soft = (block.get("enforcementTier") or "SOFT") == "SOFT"
-    if pause and until(pause) and soft:
-        return {**view, "state": "open", "until": until(pause)}
-    if until(session):
-        return {**view, "state": "open", "until": until(session)}
-    if until(override):
-        return {**view, "state": "open", "until": until(override)}
-    if not schedule_active(block.get("schedule"), now):
-        return {**view, "state": "off"}
+        end = ends(of("lockdowns"))
+        return state("blocked", end) if end else state("off")
+
+    schedule_on = schedule_active(block.get("schedule"), now)
+    bought = 0 if locked else ends(of("overrides"))  # I34, none while locked (I50)
+    # I44: blocked hours, or a SCHEDULE block's schedule; only bought minutes lift them.
+    in_hours = schedule_on if mode == "SCHEDULE" else (isinstance(block.get("blockedHours"), dict)
+                                                      and schedule_active(block["blockedHours"], now))
+    if in_hours and not bought:
+        return state("blocked")
     if mode == "SCHEDULE":
-        return {**view, "state": "blocked"}
-    if mode == "ALLOWANCE" and limit and used < limit:
-        return {**view, "state": "open"}
-    if mode == "ALLOWANCE" and not limit:
-        return {**view, "state": "open"}
-    return {**view, "state": "blocked"}
+        return state("open", bought) if bought else state("off")
+
+    # I32: a forced break holds through bought minutes and an unlock alike.
+    rests = [number((u.get("run") if isinstance(u.get("run"), dict) else {}).get("breakUntilWall"))
+             for u in block_uses(doc, block)] if row else []
+    rest = max(rests, default=0)
+    if has_limit and schedule_on and rest > wall:
+        return state("blocked", rest)
+
+    # I19, I52: the day's minutes or opens gone. A habit gets past that only with its limit first.
+    spent = (daily > 0 and used_ms >= daily) or (opens > 0 and used_opens >= opens)
+    if has_limit and not limit_first and schedule_on and spent and not (mode == "ALLOWANCE" and bought):
+        return state("blocked")
+    if mode == "HABIT" and schedule_on and (not limit_first or spent):
+        session = of("sessions")
+        if session.get("selfPaced"):
+            # I41: a self-paced unlock lasts by its use, within the day it began.
+            use = session.get("usedMs")
+            use = sum(number(v) for v in use.values()) if isinstance(use, dict) else 0
+            if use < number(session.get("durationMs")) and number(session.get("startedAtWall")) >= day_start_ms(now):
+                return state("open")
+        elif ends(session):
+            return state("open", ends(session))
+        return state("blocked")  # waiting for the habit, or earned and not yet opened
+    if not schedule_on:
+        return state("off")
+    return state("open", bought)
 
 
 def round_half_up(x):
@@ -276,6 +371,69 @@ def accounting_month(settings, today, back=0):
     return month_anchor(year, month, start_day, weekend), following - timedelta(days=1)
 
 
+def month_index(year, month):
+    return year * 12 + month - 1
+
+
+def accounting_label(settings, today):
+    """The (year, month) the app names the accounting month holding [today] by (PeriodRules.monthOf):
+    the month its first day starts in, or the one after with Belonging set to the next month."""
+    start_day = setting(settings, "startDay", 1, 1, 31)
+    weekend = setting(settings, "weekendRule", NO_CHANGE, 0, 2)
+    year, month = today.year, today.month
+    while month_anchor(year, month, start_day, weekend) > today:
+        year, month = shift_month(year, month, -1)
+    while month_anchor(*shift_month(year, month, 1), start_day, weekend) <= today:
+        year, month = shift_month(year, month, 1)
+    return shift_month(year, month, 1) if setting(settings, "belonging", 0, 0, 1) == 1 else (year, month)
+
+
+def labelled_month(settings, year, month):
+    """(first, last) of the accounting month the app names [year]-[month] (PeriodRules.monthRange)."""
+    start_day = setting(settings, "startDay", 1, 1, 31)
+    weekend = setting(settings, "weekendRule", NO_CHANGE, 0, 2)
+    if setting(settings, "belonging", 0, 0, 1) == 1:
+        year, month = shift_month(year, month, -1)
+    following = month_anchor(*shift_month(year, month, 1), start_day, weekend)
+    return month_anchor(year, month, start_day, weekend), following - timedelta(days=1)
+
+
+ROLLOVER_MONTH = re.compile(r"([0-9]{4})-(0[1-9]|1[0-2])")
+
+
+def rollover_from(settings):
+    """xrnwal's rollover start (`rolloverFrom`, "2026-10") as (year, month), or None: the key is left
+    out while rollover is off, and one that can't be read counts as off, as in the app."""
+    text = settings.get("rolloverFrom")
+    found = ROLLOVER_MONTH.fullmatch(text) if isinstance(text, str) else None
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def carried(bills, settings, today, amount):
+    """Rollover (Stats.carried): what the accounting months from `rolloverFrom` up to, but not including,
+    the one holding [today] left of [amount] each, less what they spent over it. Spending is counted
+    as the budget card counts it: every ledger, only bills in the budget, future ones only with Include
+    future on. Nothing is carried into the start month or before it, or with rollover off. The amount
+    is today's for every month, as budgets keep no history. A start month whose days no calendar
+    reaches (year 0000, or 0001-01 named for the month before it) is rollover off."""
+    start = rollover_from(settings)
+    if start is None:
+        return 0
+    current = accounting_label(settings, today)
+    months = month_index(*current) - month_index(*start)
+    if months <= 0:
+        return 0
+    try:
+        first = labelled_month(settings, *start)[0]
+    except (ValueError, OverflowError):
+        return 0
+    last = labelled_month(settings, *shift_month(*current, -1))[1]
+    future = setting(settings, "includeFuture", True)
+    spent = sum(cents for b, day, cents in bills
+                if b.get("type") == EXPENSE and in_budget(b) and first <= day <= last and (future or day <= today))
+    return amount * months - spent
+
+
 def bill_date(bill):
     """The day a bill is on, where it was entered (Bill.date): at its offset from UTC when it has one,
     else in this machine's zone, as the app reads a bill from before it kept the offset. None for a
@@ -323,16 +481,20 @@ def overall_budget(wallet, settings):
 
 
 def active_ledger(wallet, settings):
-    """The ledger the app's Home shows, or None for all of them (Snapshot.activeLedger)."""
-    chosen = setting(settings, "activeLedger", 0)
+    """The ledger the app's Home shows, or None for all of them (Snapshot.activeLedger). The copy names
+    it as homeLedger, the ledger Home showed when the phone last sent a change. activeLedger is the
+    phone's own view since xrnwal 1.1.0 and always 0 in the copy; a copy from before homeLedger has
+    none, so it reads as every ledger."""
+    chosen = setting(settings, "homeLedger", 0)
     ids = {x.get("id") for x in wallet.get("ledgers") or [] if isinstance(x, dict)}
     return chosen if chosen and chosen in ids else None
 
 
 def money_view(wallet, now):
     """The month so far as xrnwal's Home shows it, and the budget as its Budget card works it out
-    (Stats.budget): the accounting month, every ledger, expenses only, and only bills counted in the
-    budget. Rent marked as outside the budget is spent, but not against the budget. Future-dated bills
+    (Stats.overall): the accounting month, every ledger, expenses only, and only bills counted in the
+    budget; with rollover on, the budget is the amount set plus what earlier months carried (`cents`
+    and the top level's `budgetCents`; `setCents` and `carriedCents` apart). Rent marked as outside the budget is spent, but not against the budget. Future-dated bills
     count when the app's Include future setting is on, as they do there."""
     bills = wallet_bills(wallet)
     if not bills and not wallet.get("accounts"):
@@ -364,7 +526,11 @@ def money_view(wallet, now):
             per_day[(day - first).days] += cents
         else:
             outside += cents
-    amount = overall_budget(wallet, settings)
+    set_amount = overall_budget(wallet, settings)
+    # With rollover on, the month may spend what the months since its start left, or less after an
+    # overspend (Stats.overall); without it, the amount set.
+    carry = carried(bills, settings, today, set_amount) if set_amount is not None else 0
+    amount = set_amount + carry if set_amount is not None else None
     days_left = (last - today).days + 1 if first <= today <= last else 0
     left = amount - counted_month if amount is not None else None
     top = sorted(by_category.items(), key=lambda kv: -kv[1])[:3]
@@ -379,6 +545,8 @@ def money_view(wallet, now):
             "first": first.isoformat(),
             "last": last.isoformat(),
             "cents": amount,
+            "setCents": set_amount,
+            "carriedCents": carry,
             "spentCents": counted_month,
             "todayCents": counted_today,
             "outsideCents": outside,
@@ -391,6 +559,51 @@ def money_view(wallet, now):
     }
 
 
+# xrnhome's own rules for its To buy list (src/utils/constants.js: isOnBuyList, needsRebuy,
+# isAlmostOut, getRestockRule), read off its file the same way.
+ALMOST_OUT_PERCENT = 20
+
+
+def tracks_opened(item):
+    value = item.get("openedPercent")
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isnan(value)
+
+
+def almost_out(item):
+    """Down to the item's restock rule: its count, its open one's percent, or either; out always counts."""
+    quantity = number(item.get("quantity"))
+    if quantity <= 0:
+        return True
+    tracking = tracks_opened(item)
+    units = item.get("restockUnits")
+    if not (isinstance(units, (int, float)) and not isinstance(units, bool) and math.isfinite(units)):
+        units, percent, match = (1, ALMOST_OUT_PERCENT, "all") if tracking else (0, None, "all")
+    else:
+        percent = item.get("restockPercent")
+        percent = percent if tracking and isinstance(percent, (int, float)) and math.isfinite(percent) else None
+        match = "any" if item.get("restockMatch") == "any" else "all"
+    low = quantity <= units
+    if percent is None:
+        return low
+    open_low = number(item.get("openedPercent")) <= percent
+    if match == "any":
+        return low or (open_low and not item.get("openCovered"))
+    return low and open_low
+
+
+def on_buy_list(item, today):
+    """The app's To buy: put on the list by hand (and not snoozed, as the API has always said), or a
+    re-buy item that is low or whose stock has expired, unless snoozed for this trip or never suggested."""
+    if item.get("wanted") and not item.get("snoozed"):
+        return True
+    if not item.get("recurring") or item.get("neverRecommend") or item.get("snoozed"):
+        return False
+    if almost_out(item):
+        return True
+    expiry = parse_day(item.get("expiryDate")) if item.get("expiryDate") else None
+    return number(item.get("quantity")) > 0 and expiry is not None and expiry < today
+
+
 def home_view(items, now):
     if not items:
         return None
@@ -399,7 +612,7 @@ def home_view(items, now):
     expiring = []
     for item in items:
         name = str(item.get("name") or "")
-        if item.get("wanted") and not item.get("snoozed"):
+        if on_buy_list(item, today):
             shopping.append(name)
         if number(item.get("quantity")) > 0 and item.get("expiryDate"):
             expiry = parse_day(item["expiryDate"])
@@ -420,6 +633,22 @@ def occurrence_view(o):
     }
 
 
+def item_done(habit, item, value):
+    """Whether a habit item has one unlock's worth of its habit on its day, as xrnrule's engine reads
+    it (I23, I36): a check only a manual tick, or an automatic one for an item that counts the goal
+    (a skip is 0); an "at least" habit one day's share of its goal, the goal over its days rounded
+    up, at least one thousandth; an "at most" habit never, since it opens no block."""
+    if value is None:
+        return False
+    if habit["type"] != 1:
+        return value == YES_MANUAL or (value == YES_AUTO and item.get("countsGoal") is True)
+    if habit["targetType"] == 1:
+        return False
+    goal = round(number(habit["targetValue"]) * 1000)
+    days = max(1, int(number(habit["freqDen"], 1)))
+    return max(0, value) >= max(1, -(-goal // days))
+
+
 def block_needs(block, doc, habits, entries, day):
     """What a habit-gated block is waiting for, read the way xrnrule's contract says: a habit item
     looks at the habit's own day, anything else at its tick."""
@@ -430,7 +659,7 @@ def block_needs(block, doc, habits, entries, day):
         habit = by_id.get(item.get("habitId"))
         if habit:
             when = day - timedelta(days=1) if item.get("linkedDay") == "YESTERDAY" else day
-            done = habit_done(habit, entries.get(habit["id"], {}).get(when.isoformat()))
+            done = item_done(habit, item, entries.get(habit["id"], {}).get(when.isoformat()))
         else:
             done = bool(item.get("done"))
         found.append({"text": str(item.get("text") or ""), "habit": habit["id"] if habit else None, "done": done})
@@ -519,7 +748,7 @@ def today_view(src, log, now):
         "day": day.isoformat(),
         "dayStartHour": start_hour,
         "now": now.isoformat(timespec="minutes"),
-        "habits": {**habit_score(rows), "items": rows},
+        "habits": {**habit_score(rows), "items": rows, "writeTo": TICKS_TO},
         "recent": recent_days(habits, entries, day),
         "blocks": {"items": blocks, "hits": len(hits)},
         # items: what's still to come, with the all-day ones; day: every timed event of the day,
@@ -545,7 +774,7 @@ def day_view(src, log, now, day):
         agenda = [occurrence_view(o) for o in src.calendar.between(day, day) if o["allDay"] or o["start"].date() == day]
     return {
         "day": day.isoformat(),
-        "habits": {**habit_score(rows), "items": rows},
+        "habits": {**habit_score(rows), "items": rows, "writeTo": TICKS_TO},
         "calendar": {"ready": src.calendar.ready, "items": agenda},
         "log": [e for e in happenings(src, log, now, day, day)["items"] if e["kind"] not in ("habit", "event")],
         "health": health.days(log.db(src.user), day.isoformat(), day.isoformat()).get(day.isoformat()),
@@ -570,7 +799,7 @@ def happenings(src, log, now, first, last):
             at = times.get((h["id"], key), noon)
             if abs(at - noon) > 26 * 3600 * 1000:  # ticked long after the day it's for
                 at = noon
-            found.append({"at": at, "app": "xrnloops", "kind": "habit", "title": h["name"]})
+            found.append({"at": at, "app": "xrnloop", "kind": "habit", "title": h["name"]})
     block_names = {b.get("id"): b.get("name") for b in (src.rule_state().get("blocks") or {}).values() if isinstance(b, dict)}
     for e in src.rule_events(lo_ms):
         t = e.get("t")
@@ -636,7 +865,7 @@ def day_table(src, now, days=HISTORY_DAYS):
             value = entries.get(h["id"], {}).get(key)
             if value is not None and value >= 0:
                 logged += 1
-            if h["type"] == 0 and value == SKIP:
+            if streak_skip(value):  # any kind of habit's: never done, never missed
                 continue
             ok = habit_done(h, value)
             if ok or is_daily(h):

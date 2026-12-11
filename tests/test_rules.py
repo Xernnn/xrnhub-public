@@ -56,6 +56,45 @@ class Evaluating(unittest.TestCase):
         self.assertFalse(self.fires(r, facts(now=NOW.replace(hour=19))))
         self.assertFalse(self.fires(r, facts(habits_done=4)))
 
+    def test_a_time_is_read_on_the_habit_days_clock(self):
+        # The habit day runs to 03:00: at 00:30 the evening's habits are still open, and the card
+        # that came at 20:00 went at midnight as if the day were over. A day starts at its start hour.
+        after = datetime(2026, 11, 7, 0, 30)
+        evening = rule({"is": "habits_open", "after": "20:00", "atLeast": 3})
+        late = rule({"is": "after", "time": "22:00"})
+        today = {"habits": {"done": 2, "total": 5}, "blocks": {"hits": 0}, "dayStartHour": 3}
+        self.assertTrue(self.fires(evening, rules.facts(today, [], after)))
+        self.assertTrue(self.fires(late, rules.facts(today, [], after)))
+        self.assertFalse(self.fires(evening, rules.facts(today, [], after.replace(hour=3))))  # a new day
+        self.assertFalse(self.fires(rule({"is": "after", "time": "01:00"}), rules.facts(today, [], after)))
+        self.assertTrue(self.fires(rule({"is": "after", "time": "01:00"}), rules.facts(today, [], after.replace(hour=2))))
+        for hour in (0, 2, 3, 10, 23):  # "after 00:00" is any time, as it always was
+            self.assertTrue(self.fires(rule({"is": "after", "time": "00:00"}), rules.facts(today, [], after.replace(hour=hour))))
+
+    def test_not_weighed_waits_for_the_evening_and_a_scale(self):
+        r = rule({"is": "not_weighed", "after": "20:00"})
+        self.assertTrue(self.fires(r, facts(weighed=False)))
+        self.assertEqual(rules.evaluate(r, facts(weighed=False, start_hour=3))[1], ["closes 03:00"])
+        self.assertFalse(self.fires(r, facts(weighed=True)))
+        self.assertFalse(self.fires(r, facts(weighed=False, now=NOW.replace(hour=19, minute=59))))
+        # Never weighed at all: no scale, nothing to remind of.
+        self.assertFalse(self.fires(r, facts(weighed=None)))
+        self.assertFalse(self.fires(r, facts()))
+        # 00:30 with the day running to 03:00 is still the evening, and ⚖️ is still open.
+        self.assertTrue(self.fires(r, facts(weighed=False, start_hour=3, now=datetime(2026, 11, 7, 0, 30))))
+
+    def test_a_weighing_counts_for_the_habit_day_it_came_in(self):
+        def today(at):
+            return {"day": "2026-11-06", "dayStartHour": 3, "habits": {"done": 0, "total": 0},
+                    "blocks": {"hits": 0}, "health": {"weight": {"at": at, "kg": 70.1}} if at else None}
+        stamp = lambda *when: int(datetime(*when).timestamp() * 1000)  # noqa: E731
+        self.assertIsNone(rules.weighed_today(today(None)))
+        self.assertTrue(rules.weighed_today(today(stamp(2026, 11, 6, 7, 10))))
+        self.assertTrue(rules.weighed_today(today(stamp(2026, 11, 7, 2, 59))))  # before the next start
+        self.assertFalse(rules.weighed_today(today(stamp(2026, 11, 6, 2, 59))))  # the day before's
+        self.assertFalse(rules.weighed_today(today(stamp(2026, 11, 5, 7, 10))))
+        self.assertIs(rules.facts(today(stamp(2026, 11, 5, 7, 10)), [], NOW)["weighed"], False)
+
     def test_habits_done_needs_some_habits(self):
         r = rule({"is": "habits_done", "atLeast": 100})
         self.assertTrue(self.fires(r, facts(habits_done=5)))
@@ -116,7 +155,20 @@ class OldDatabase(unittest.TestCase):
 
 class Saving(unittest.TestCase):
     def test_starters_are_valid(self):
-        self.assertEqual(len(rules.clean_rules(rules.starter_rules())), 6)
+        self.assertEqual(len(rules.clean_rules(rules.starter_rules())), 7)
+        self.assertEqual(rules.starter_ids()[:6], list(rules.FIRST_STARTERS))
+
+    def test_a_list_saved_before_a_new_starter_gets_it_once(self):
+        mine = rule({"is": "after", "time": "20:00"})
+        old = rules.clean_rules([mine, *rules.starter_rules()[:6]])
+        got = rules.with_new_starters(old, rules.FIRST_STARTERS)
+        self.assertEqual([r["id"] for r in got][-1], "not-weighed")
+        self.assertEqual(len(got), 8)
+        # Offered already (deleted, or turned off and kept): left as saved.
+        self.assertEqual(rules.with_new_starters(old, rules.starter_ids()), old)
+        # A rule of the user's own with that id stays theirs.
+        own = rules.clean_rules([{**mine, "id": "not-weighed"}])
+        self.assertEqual(rules.with_new_starters(own, rules.FIRST_STARTERS), own)
 
     def test_a_saved_rule_from_the_watching_days_still_loads(self):
         old = {**rule({"is": "after", "time": "20:00"}), "then": "strict_blocks"}

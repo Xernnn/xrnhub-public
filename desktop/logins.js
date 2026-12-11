@@ -9,8 +9,10 @@
 // answered with the kept one.
 
 class Logins {
-  constructor(store) {
+  /** `keeps(group)` says whether a password typed for that login may be kept: not the sync password while a device login stands in for it. */
+  constructor(store, keeps = () => true) {
     this.store = store
+    this.keeps = keeps
     this.waiting = [] // { url, group, realm, callback, retry }
   }
 
@@ -54,7 +56,7 @@ class Logins {
     const taken = this.take()
     const group = taken[0]?.group
     for (const item of taken) item.callback(user, password)
-    const kept = group ? this.store.keepLogin(group, user, password) : false
+    const kept = group && this.keeps(group) ? this.store.keepLogin(group, user, password) : false
     return { kept, next: this.question() }
   }
 

@@ -247,6 +247,30 @@
 
 .money-rank .rank-bar i { background: var(--svc-xrnwal); }
 
+/* Screen time: a strip a device, then the week's apps and sites side by side, an app with its device. */
+.screen-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 32px; }
+
+/* "12h 46m" is wider than a health figure. */
+.screen .body-row { grid-template-columns: minmax(0, 6.5em) minmax(0, 1fr) 60px 64px; }
+
+.screen .body-head span:first-child { width: 60px; }
+
+.screen .body-head span:last-child { width: 64px; }
+
+.screen .body-num { width: auto; }
+
+@media (max-width: 639px) {
+  .screen .body-row { grid-template-columns: minmax(0, 1fr) 60px 64px; }
+}
+
+.screen h3 { margin: 18px 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
+
+.screen-rank .rank { grid-template-columns: minmax(0, 38%) minmax(0, 1fr) auto; }
+
+.screen-rank .rank b { font-weight: 600; }
+
+.screen-rank small { color: var(--muted); font-size: 11px; }
+
 /* Money: months as columns, what counted against the budget under what was left out of it. */
 .month-cols { --viz: var(--svc-xrnwal); }
 

@@ -1,5 +1,8 @@
 package com.xern.xrnhub.data
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.NumberFormat
@@ -13,6 +16,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToLong
+import kotlinx.serialization.Serializable
 
 // How numbers and events read. These match the web page's, so the two never disagree.
 
@@ -121,9 +125,38 @@ fun money(cents: Double): String {
 
 fun wifiWord(rssi: Int): String = if (rssi >= -60) "Strong" else if (rssi >= -72) "Good" else "Weak"
 
-/** Fixed for each service wherever it appears, so a filter never repaints one. */
-val SERVICE_ORDER = listOf("xrnloops", "xrnrule", "xrnhome", "xrntube", "xrnwal", "xrninsta", "xrnhub", "calendar", "xrnfit")
-val LOG_SERVICES = listOf("calendar", "xrnhub", "xrnfit", "xrnloops", "xrnrule", "xrntube", "xrnhome", "xrnwal", "xrninsta", "tailscale", "ssh")
+/**
+ * Which services the Server pages chart, in the order they stack (fixed wherever they appear, so a
+ * filter never repaints one), and whose logs they pick: the server's own list
+ * (`GET api/server/names`, from what its monitor watches), so a new service shows by itself. Until
+ * the server has said, or from one too old to, its answer as of 27 Nov 2026.
+ */
+@Serializable
+data class ServiceNames(
+    val charts: List<String> = listOf(
+        "xrnloop", "xrnrule", "xrnhome", "xrntube", "xrnwal", "xrnins", "xrnnote", "xrnimg", "xrnmail", "xrnmark",
+        "xrnhub", "calendar", "xrnfit",
+    ),
+    val logs: List<String> = listOf(
+        "calendar", "xrntube", "xrnloop", "xrnrule", "xrnhome", "xrnwal", "xrnhub", "xrnfit", "xrnins", "xrnnote",
+        "xrnimg", "xrnmail", "xrnmark", "ssh",
+    ),
+)
+
+/** The last list the server gave; the pages read it, and redraw when it comes. */
+object ServiceList {
+    var names by mutableStateOf(ServiceNames())
+
+    /** An answer's lists, unless one is empty (a server with nothing to say keeps what's known). */
+    fun take(answer: ServiceNames) {
+        if (answer.charts.isNotEmpty() && answer.logs.isNotEmpty()) names = answer
+    }
+}
+
+val SERVICE_ORDER: List<String> get() = ServiceList.names.charts
+
+/** The services the Logs page can pick, by tile, as the web page's. */
+val LOG_PICKS: List<String> get() = ServiceList.names.logs
 
 // The calendar service is Radicale, the server xrncal syncs with. It goes by the app's name on
 // screen; the API and the stored history keep calling it `calendar`.
@@ -143,6 +176,7 @@ fun problemWords(i: Incident): String = when (i.kind) {
     "tailscale" -> "Tailscale not running"
     "supervisor" -> if (i.detail.isNotEmpty()) "More than one runsvdir" else "No runsvdir: stopped services stay stopped"
     "unsupervised" -> "${serviceName(i.target)} is running unsupervised"
+    "funnel" -> "${serviceName(i.target)} off the internet"
     else -> i.kind
 }
 
@@ -160,6 +194,7 @@ fun alertWords(i: Incident): String = when (i.kind) {
     "tailscale" -> "Tailscale isn't running"
     "supervisor" -> if (i.detail.isNotEmpty()) "Server: more than one runsvdir" else "Server: nothing restarts its services"
     "unsupervised" -> "${serviceName(i.target)} is running unsupervised"
+    "funnel" -> "${serviceName(i.target)} is off the internet"
     else -> i.kind
 }
 
@@ -173,6 +208,7 @@ fun clearedWords(kind: String, target: String): String = when (kind) {
     "tailscale" -> "Tailscale is back"
     "supervisor" -> "Server services are supervised again"
     "unsupervised" -> "${serviceName(target)} is supervised again"
+    "funnel" -> "${serviceName(target)} is back on the internet"
     else -> "$kind is over"
 }
 
@@ -185,6 +221,7 @@ fun incidentWords(i: Incident): String = when (i.kind) {
     "gap" -> "Monitor wasn't running"
     "supervisor" -> if (i.detail.isNotEmpty()) "More than one runsvdir" else "runsvdir missing"
     "unsupervised" -> "${serviceName(i.target)} unsupervised"
+    "funnel" -> "${serviceName(i.target)} was off the internet"
     else -> problemWords(i)
 }
 

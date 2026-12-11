@@ -45,9 +45,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -159,7 +163,7 @@ fun Waiting(failed: String?) {
 
 @Composable
 fun HubCard(
-    title: String? = null,
+    title: String?,
     modifier: Modifier = Modifier,
     action: @Composable (RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -272,14 +276,20 @@ fun Dot(on: Boolean, modifier: Modifier = Modifier, off: Color = colors.bad) {
 @DrawableRes
 private fun logoOf(service: String): Int? = when (service) {
     "calendar" -> R.drawable.logo_xrncal
-    "xrnloops" -> R.drawable.logo_xrnloops
+    "xrnloop" -> R.drawable.logo_xrnloop
     "xrnrule" -> R.drawable.logo_xrnrule
     "xrntube" -> R.drawable.logo_xrntube
     "xrnhome" -> R.drawable.logo_xrnhome
     "xrnwal" -> R.drawable.logo_xrnwal
-    "xrninsta" -> R.drawable.logo_xrninsta
+    "xrnins" -> R.drawable.logo_xrnins
     "xrnimg" -> R.drawable.logo_xrnimg
     "xrnnote" -> R.drawable.logo_xrnnote
+    "xrnmail" -> R.drawable.logo_xrnmail
+    "xrnmark" -> R.drawable.logo_xrnmark
+    "xrnmoni" -> R.drawable.logo_xrnmoni
+    "xrndrop" -> R.drawable.logo_xrndrop
+    "xrndocs" -> R.drawable.logo_xrndocs
+    "xrncards" -> R.drawable.logo_xrncards
     "xrnfit" -> R.drawable.logo_xrnfit
     "xrnhub" -> R.drawable.logo_xrnhub
     "tailscale" -> R.drawable.logo_tailscale
@@ -319,6 +329,8 @@ class RankRow(
     val sub: String? = null,
     val color: Color? = null,
     val service: String? = null,
+    /** A short word after the label, in grey: the device an app is on. */
+    val note: String? = null,
 )
 
 /** Bars longest first, each with its own figure. */
@@ -333,7 +345,13 @@ fun RankList(rows: List<RankRow>, empty: String = "None") {
                         Logo(it, 18.dp)
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text(row.label, Modifier.weight(1f), style = Type.small, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val label = row.note?.let { note ->
+                        buildAnnotatedString {
+                            append(row.label)
+                            withStyle(SpanStyle(color = colors.muted, fontSize = Type.tiny.fontSize)) { append("  $note") }
+                        }
+                    } ?: AnnotatedString(row.label)
+                    Text(label, Modifier.weight(1f), style = Type.small, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
                     Text(row.value, style = Type.number, color = colors.text)
                 }
@@ -426,7 +444,7 @@ fun <T> DataRows(
         if (columns.any { it.label != null }) {
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 columns.forEach { c ->
-                    Box(sizedOf(c), contentAlignment = if (c.end) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Box(Modifier.sizedOf(c, this), contentAlignment = if (c.end) Alignment.CenterEnd else Alignment.CenterStart) {
                         Text(c.label.orEmpty(), style = Type.label, color = p.muted, maxLines = 1)
                     }
                 }
@@ -442,7 +460,7 @@ fun <T> DataRows(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     columns.forEach { c ->
-                        Box(sizedOf(c), contentAlignment = if (c.end) Alignment.CenterEnd else Alignment.CenterStart) { c.cell(row) }
+                        Box(Modifier.sizedOf(c, this), contentAlignment = if (c.end) Alignment.CenterEnd else Alignment.CenterStart) { c.cell(row) }
                     }
                 }
                 after?.invoke(row)
@@ -451,7 +469,9 @@ fun <T> DataRows(
     }
 }
 
-private fun <T> RowScope.sizedOf(c: Col<T>): Modifier = if (c.width != null) Modifier.width(c.width) else Modifier.weight(c.weight)
+/** A column's cell in [row]: its fixed width, or its share of what's left. */
+private fun <T> Modifier.sizedOf(c: Col<T>, row: RowScope): Modifier =
+    if (c.width != null) width(c.width) else with(row) { weight(c.weight) }
 
 /** Plain words or a figure in a cell, cut short rather than wrapped. */
 @Composable

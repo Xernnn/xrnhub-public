@@ -23,8 +23,15 @@ FAKES = {
     "curl": "#!/bin/sh\nprintf ok\n",
     "tailscale": '#!/bin/sh\necho "tailscale $*" >> "$HOME/calls"\necho "Funnel on"\n',
     "pip": '#!/bin/sh\necho "pip $*" >> "$HOME/calls"\n',
-    "python3": "#!/bin/sh\nexit 0\n",  # the suite, before anything is copied
+    # The suite, before anything is copied, passes; whether the "phone" has tzdata is a file here.
+    "python3": '#!/bin/sh\ncase "$*" in *"import tzdata"*) exec test -f "$HOME/has-tzdata";; esac\nexit 0\n',
 }
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "alex", "GIT_AUTHOR_EMAIL": "alex@example.com",
+                        "GIT_COMMITTER_NAME": "alex", "GIT_COMMITTER_EMAIL": "alex@example.com"})
 
 
 @unittest.skipUnless(shutil.which("sh") and shutil.which("tar"), "needs sh and tar")
@@ -42,10 +49,51 @@ class Deploy(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(body)
             os.chmod(path, stat.S_IRWXU)
+        # A checkout of its own, on main and clean, so what it ships is what the test says.
+        self.repo = os.path.join(self.root, "repo")
+        for part in ("server", "web"):
+            shutil.copytree(os.path.join(support.ROOT, part), os.path.join(self.repo, part),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(self.repo, "tests"))
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "add", "server", "web")
+        git(self.repo, "commit", "-q", "-m", "made up")
 
-    def deploy(self):
+    def deploy(self, *args):
         env = {**os.environ, "HOME": self.home, "PREFIX": self.prefix, "PATH": f"{self.bin}:{os.environ['PATH']}"}
-        return subprocess.run(["sh", DEPLOY, "phone"], env=env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(["sh", os.path.join(self.repo, "server", "deploy.sh"), *args, "phone"], env=env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_it_ships_only_a_clean_main(self):
+        # It tarred server/ and web/ as they were, from any checkout, branch or half-done edit.
+        with open(os.path.join(self.repo, "web", "app.js"), "a") as f:
+            f.write("// half done\n")
+        done = self.deploy()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("web/app.js", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "xrnhub")), "nothing was sent")
+        git(self.repo, "checkout", "-q", "--", "web/app.js")
+        with open(os.path.join(self.repo, "server", "hublib", "new.py"), "w") as f:
+            f.write("")
+        self.assertEqual(self.deploy().returncode, 1, "an untracked file would go up too")
+        os.remove(os.path.join(self.repo, "server", "hublib", "new.py"))
+        git(self.repo, "checkout", "-q", "-b", "fix/something")
+        done = self.deploy()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("fix/something", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "xrnhub")))
+        done = self.deploy("--force")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("fix/something", done.stdout)
+
+    def test_tzdata_is_installed_only_when_it_is_missing(self):
+        self.assertEqual(self.deploy().returncode, 0)
+        self.assertTrue([c for c in self.calls() if c.startswith("pip install")])
+        os.remove(os.path.join(self.home, "calls"))
+        with open(os.path.join(self.home, "has-tzdata"), "w"):
+            pass
+        self.assertEqual(self.deploy().returncode, 0)
+        self.assertFalse([c for c in self.calls() if c.startswith("pip")])
 
     def calls(self):
         with open(os.path.join(self.home, "calls")) as f:

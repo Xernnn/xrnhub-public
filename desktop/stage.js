@@ -6,11 +6,12 @@
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { PAGES } = require('./pages')
 
 const HERE = __dirname
 const WEB = path.join(HERE, '..', 'web')
 const VENDOR = path.join(HERE, 'shell', 'vendor')
-const LOGOS = ['xrnloops.svg', 'xrnrule.svg', 'xrnhome.svg', 'xrninsta.svg', 'xrnimg.svg', 'xrnnote.svg']
+const LOGOS = PAGES.filter(page => page.group === 'apps').map(page => page.icon)
 
 fs.rmSync(VENDOR, { recursive: true, force: true })
 fs.mkdirSync(path.join(VENDOR, 'apps'), { recursive: true })

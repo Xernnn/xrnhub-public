@@ -5,7 +5,7 @@ import unittest
 from datetime import date, datetime
 
 import support  # noqa: F401 - puts server/ on the path
-from support import USER, habit, ics, make_calendar, make_loops, make_rule, make_wallet, ms
+from support import USER, habit, ics, make_calendar, make_loops, make_rule, make_wallet, ms, write_json
 from hublib import daybook, health, review
 from hublib.log import HubLog
 from hublib.sources import Sources
@@ -31,6 +31,47 @@ class Review(unittest.TestCase):
         log = HubLog(self.home + "/hub")
         health.write(log, USER, {"source": source, "upsert": list(records)}, now_ms=ms(2026, 11, 7, 12))
         return log
+
+    def usage(self, days, names=None):
+        write_json(f"{self.home}/xrnrule-sync/data/users/{USER}/usage.json", {"days": days, "names": names or {}})
+
+    def test_screen_time_a_day_per_device_and_the_weeks_top(self):
+        hour = 3_600_000
+        make_loops(self.home, [habit("a", "A")], [])  # days start at 03:00: at 15:00 the day is the 6th
+        self.usage({
+            "phone": {
+                "2026-11-06": {"apps": {"org.example.chat": hour}, "sites": {}},  # today: no week's
+                "2026-11-05": {"apps": {"org.example.chat": 2 * hour, "org.example.maps": 30_000},
+                               "sites": {"news.example": hour}},
+                "2026-10-29": {"apps": {"org.example.chat": 5 * hour}},  # the week before
+                "2026-10-01": {"apps": {"org.example.chat": 9 * hour}},  # past the month
+            },
+            "laptop-2": {
+                "2026-10-31": {"apps": {"editor": hour, "browser": 3 * hour}, "sites": {"news.example": 2 * hour}},
+            },
+            "laptop": {"2026-11-03": {"apps": {"browser": hour}, "sites": "junk"}, "bad-day": {"apps": {"x": 1}}},
+        }, {"org.example.chat": "Chat", "browser": "Browser"})
+        got = self.build()["screen"]
+        self.assertEqual(got["first"], "2026-10-08")
+        self.assertEqual(got["week"], {"first": "2026-10-30", "last": "2026-11-05"})
+        devices = {d["device"]: d["ms"] for d in got["devices"]}
+        self.assertEqual(list(devices), ["phone", "laptop"])  # laptop-2 is the laptop as well
+        self.assertEqual(devices["phone"][-1], hour)
+        self.assertEqual(devices["phone"][-2], 2 * hour + 30_000)
+        self.assertEqual(devices["phone"][-9], 5 * hour)
+        self.assertEqual(devices["laptop"][-7], 4 * hour)  # apps only: the site is the browser's
+        self.assertEqual(devices["laptop"][-4], hour)
+        self.assertEqual(sum(devices["phone"]), 8 * hour + 30_000)
+        self.assertEqual([(a["name"], a["device"], a["ms"]) for a in got["apps"]],
+                         [("Browser", "laptop", 4 * hour), ("Chat", "phone", 2 * hour), ("editor", "laptop", hour)])
+        self.assertEqual(got["sites"], [{"host": "news.example", "ms": 3 * hour}])
+
+    def test_no_screen_time_no_card(self):
+        self.assertIsNone(self.build()["screen"])
+        self.usage({"phone": {"2026-09-01": {"apps": {"x": 1000}}}})
+        self.assertIsNone(self.build()["screen"])
+        self.usage("nonsense")
+        self.assertIsNone(self.build()["screen"])
 
     def test_the_year_keeps_logged_days_and_today(self):
         make_loops(self.home, [habit("a", "A"), habit("b", "B")],
@@ -60,10 +101,26 @@ class Review(unittest.TestCase):
         self.assertEqual(items[1]["streak"], 2)
         self.assertEqual(items[0]["strip"][-3:], [2, 0, None])
 
-    def test_the_longest_run_passes_through_a_skip_and_breaks_on_a_gap(self):
+    def test_a_number_habits_skip_is_marked_as_one_and_keeps_its_streak(self):
+        make_loops(self.home, [habit("r", "Run", type=1, targetValue=2)],
+                   [("r", "2026-11-04", 2000), ("r", "2026-11-05", 3), ("r", "2026-11-06", 2000)])
+        row = self.build()["habits"]["items"][0]
+        self.assertEqual(row["strip"][-3:], [review.DONE, review.SKIPPED, review.DONE])
+        self.assertEqual((row["streak"], row["best"]), (3, 3))  # as xrnloop counts it: the skip is a day of the run
+
+    def test_the_longest_run_counts_a_skip_as_a_day_and_breaks_on_a_gap(self):
         h = {"type": 0, "targetType": 0, "targetValue": 0}
         per_day = {"2026-11-01": 2, "2026-11-02": 3, "2026-11-03": 2, "2026-11-05": 2}
-        self.assertEqual(review.best_run(h, per_day), 2)
+        self.assertEqual(review.best_run(h, per_day), 3)
+        self.assertEqual(review.best_run(h, {"2026-11-01": 3, "2026-11-02": 3, "2026-11-04": 2}), 2)
+
+    def test_the_longest_run_passes_through_a_skip_on_a_number_habit_too(self):
+        at_least = {"type": 1, "targetType": 0, "targetValue": 2}
+        at_most = {"type": 1, "targetType": 1, "targetValue": 45}
+        skipped = {"2026-11-01": 2000, "2026-11-02": 3, "2026-11-03": 2000}
+        self.assertEqual(review.best_run(at_least, skipped), 3)
+        self.assertEqual(review.best_run(at_most, {**skipped, "2026-11-01": 30000, "2026-11-03": 30000}), 3)
+        self.assertEqual(review.best_run(at_least, {**skipped, "2026-11-02": 1000}), 1)
 
     def test_hours_add_up_by_week_and_leave_all_day_out(self):
         make_calendar(self.home, "w", [
@@ -136,7 +193,29 @@ class Review(unittest.TestCase):
         self.assertEqual((months[-1]["spentCents"], months[-1]["outsideCents"]), (2000, 120000))
         self.assertEqual((months[-2]["spentCents"], months[-2]["earnedCents"]), (7000, 300000))
         self.assertEqual(found["budgetCents"], 50000)
+        self.assertEqual((found["setCents"], found["carriedCents"]), (50000, 0))  # rollover off
         self.assertEqual(found["categories"], [{"name": "Food", "cents": 2000}])
+
+    def test_with_rollover_this_months_budget_has_what_earlier_months_carried(self):
+        bill = {"type": 0, "rate": 1.0}
+        make_wallet(self.home, {
+            "settings": json.dumps({"rolloverFrom": "2026-09"}),
+            "budgets": [{"categoryId": None, "amountCents": 50000}],
+            "bills": [{**bill, "amountCents": 20000, "atMillis": ms(2026, 9, 9, 9)},   # $300 left
+                      {**bill, "amountCents": 60000, "atMillis": ms(2026, 10, 9, 9)},  # $100 over
+                      {**bill, "amountCents": 1000, "atMillis": ms(2026, 11, 2, 9)}],
+        })
+        found = self.build()["money"]
+        self.assertEqual((found["budgetCents"], found["setCents"], found["carriedCents"]), (70000, 50000, 20000))
+
+    def test_a_rollover_start_in_year_0000_reads_as_rollover_off(self):
+        make_wallet(self.home, {
+            "settings": json.dumps({"rolloverFrom": "0000-06"}),
+            "budgets": [{"categoryId": None, "amountCents": 50000}],
+            "bills": [{"type": 0, "rate": 1.0, "amountCents": 1000, "atMillis": ms(2026, 11, 2, 9)}],
+        })
+        found = self.build()["money"]
+        self.assertEqual((found["budgetCents"], found["carriedCents"]), (50000, 0))
 
     def test_a_blocked_open_with_an_impossible_time_is_left_out(self):
         make_rule(self.home, {}, [

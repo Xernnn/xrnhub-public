@@ -12,6 +12,7 @@ import com.xern.xrnhub.data.ServiceRow
 import com.xern.xrnhub.data.ServicesDoc
 import com.xern.xrnhub.data.TrafficDoc
 import com.xern.xrnhub.data.docJson
+import com.xern.xrnhub.data.restartWords
 import kotlinx.serialization.KSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +30,7 @@ class DocsTest {
 
     @Test fun the_live_answer_reads_in_full() {
         val doc = read("now", NowDoc.serializer())
-        assertEquals(10, doc.services.size) // the monitor has watched xrninsta too since 2026-11-15
+        assertEquals(10, doc.services.size) // the monitor has watched xrnins too since 2026-11-15
         assertTrue(doc.services.all { it.up })
         assertNotNull(doc.memory)
         assertNotNull(doc.disk)
@@ -78,8 +79,8 @@ class DocsTest {
 
     @Test fun one_service_has_its_own_series() {
         val doc = read("history-service", HistoryDoc.serializer())
-        assertEquals(setOf("xrnloops"), doc.services.keys)
-        assertTrue(doc.services.getValue("xrnloops").cpu.any { it != null })
+        assertEquals(setOf("xrnloop"), doc.services.keys)
+        assertTrue(doc.services.getValue("xrnloop").cpu.any { it != null })
     }
 
     @Test fun services_carry_thirty_days_and_what_went_wrong() {
@@ -125,7 +126,7 @@ class DocsTest {
         val doc = read("security", SecurityDoc.serializer())
         assertEquals(listOf("laptop", "old-phone"), doc.tailnet?.devices?.map { it.name })
         assertEquals(2, doc.tailnet?.ingress)
-        assertEquals(listOf("/", "/xrnloops", "/xrnhub"), doc.funnel)
+        assertEquals(listOf("/", "/xrnloop", "/xrnhub"), doc.funnel)
         assertTrue(doc.logins.any { !it.ok })
     }
 
@@ -138,7 +139,7 @@ class DocsTest {
     @Test fun review_reads_every_card() {
         val doc = read("review", ReviewDoc.serializer())
         assertTrue(doc.year.isNotEmpty())
-        assertEquals(4, doc.habits.items.size)
+        assertEquals(5, doc.habits.items.size) // the demo's four, and its weighing
         assertEquals(30, doc.habits.items[0].strip.size)
         assertTrue(doc.hours!!.series.isNotEmpty())
         assertEquals("#1c6fd8", doc.hours!!.series.first { it.name == "Uni" }.color)
@@ -154,6 +155,18 @@ class DocsTest {
         assertEquals(setOf("steps", "asleep", "resting", "weightKg", "spo2", "stress"), body.summary.keys)
         assertTrue(body.days.any { it.value("steps") != null && it.value("spo2") != null })
         assertNotNull(body.summary.getValue("weightKg").avg)
+    }
+
+    @Test fun review_reads_screen_time_on_the_habit_strips_days() {
+        val doc = read("review", ReviewDoc.serializer())
+        val screen = doc.screen!!
+        assertEquals(doc.habits.first, screen.first)
+        assertEquals(listOf("phone", "laptop"), screen.devices.map { it.device })
+        assertTrue(screen.devices.all { it.ms.size == 30 })
+        assertTrue(screen.apps.isNotEmpty() && screen.apps.all { it.name.isNotEmpty() && it.device in setOf("phone", "laptop") })
+        assertTrue(screen.sites.isNotEmpty() && screen.sites.all { it.host.isNotEmpty() && it.ms > 0 })
+        assertTrue(screen.apps.zipWithNext().all { (a, b) -> a.ms >= b.ms })
+        assertTrue(screen.week.first < screen.week.last)
     }
 
     @Test fun a_day_reads_with_its_calendar_and_log() {
@@ -227,14 +240,25 @@ class DocsTest {
 
     @Test fun one_services_log_stats_are_its_own() {
         val doc = read("logstats-service", LogStatsDoc.serializer())
-        assertEquals(setOf("xrnloops"), doc.services.keys)
+        assertEquals(setOf("xrnloop"), doc.services.keys)
         assertEquals(3600L, doc.bucket)
-        assertTrue(doc.groups.all { it.service == "xrnloops" })
+        assertTrue(doc.groups.all { it.service == "xrnloop" })
     }
 
     @Test fun logs_without_routine_leave_out_answered_requests() {
         val lines = read("logs-quiet", LogsDoc.serializer()).lines
         assertTrue(lines.isNotEmpty())
         assertTrue(lines.none { Regex("\" HTTP/[0-9.]+\" [23][0-9][0-9] ").containsMatchIn(it.text) })
+    }
+
+    @Test fun a_restart_answered_with_anything_but_the_hubs_json_reads_as_failed() {
+        // A 200 whose body wasn't the hub's JSON threw out of AppModel.restart, in the service page's
+        // coroutine, and ended the app.
+        assertEquals("Restart failed", restartWords("xrnloop", "<html><body>OK</body></html>"))
+        assertEquals("Restart failed", restartWords("xrnloop", ""))
+        assertEquals("Restart failed", restartWords("xrnloop", """{"ok":true"""))
+        assertEquals("xrnloop restarted", restartWords("xrnloop", """{"ok":true,"said":"ok: run"}"""))
+        assertEquals("xrncal restarted", restartWords("calendar", """{"ok":true,"said":"ok: run"}"""))
+        assertEquals("Restart failed: timeout: down", restartWords("xrnloop", """{"ok":false,"said":"timeout: down"}"""))
     }
 }

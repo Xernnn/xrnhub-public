@@ -6,10 +6,26 @@ const val KEY_CUT_OFF = "cutoff|"
 const val KEY_QUIET = "quiet|"
 const val KEY_SIGNED_OUT = "signedout|"
 const val KEY_BLOCKED = "blocked|"
+const val KEY_REFUSED = "refused|"
 
 private const val MISSES_BEFORE_ALERT = 2 // one failure is often just the network blinking
 private const val GONE_QUIET_MS = 5 * 60_000L
 private const val BLOCKED_TOO_LONG_MS = 6 * 3_600_000L
+
+/**
+ * What the background check asks: the readings and problems alone (`lean`), with no points, feed or
+ * cards, and without counting as someone watching, which would set the server sampling every 3 s.
+ * `since` is now because no points are wanted. A server too old to know `lean` answers in full.
+ */
+fun checkPath(nowMs: Long): String = "api/server/now?since=$nowMs&lean=1"
+
+/**
+ * The note when the hub refuses the background check its Server pages (a 403): the checks stop, as
+ * only the owner can watch the server, and this says why rather than going quiet. [said] is the
+ * refusal's words: "Owner only", or "Not allowed for this device" for a device login.
+ */
+fun refusedAlert(said: String?): Alert =
+    Alert(KEY_REFUSED, "xrnhub alerts are off", said?.takeIf { it.isNotEmpty() } ?: "Owner only", loud = true)
 
 /** What the phone has already said about the server, kept between checks. */
 @Serializable

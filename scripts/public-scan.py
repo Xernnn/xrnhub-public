@@ -44,6 +44,8 @@ SECRET_FILES = re.compile(
     r"(^|/)(\.env(\..*)?|\.netrc|netrc|id_(rsa|ed25519|ecdsa)|.*\.(pem|key|jks|keystore|p12|pfx|password|token))$",
     re.IGNORECASE,
 )
+# Words of the code a short value can sit inside by accident. Only the word whole, written just so.
+INNOCENT = re.compile(rb"\bJson[N]ull\b")  # Kotlin's null in JSON; [N], so this line isn't one
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -85,7 +87,7 @@ def spans_in(data, deny):
     for what, pattern in PATTERNS:
         for match in pattern.finditer(data):
             found.append((match.start(), match.end(), what))
-    lower = data.lower()
+    lower = INNOCENT.sub(lambda m: b"\0" * len(m[0]), data).lower()
     for number, entry in deny:
         start = lower.find(entry)
         while start != -1:

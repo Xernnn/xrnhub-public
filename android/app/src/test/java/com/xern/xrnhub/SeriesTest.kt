@@ -106,7 +106,7 @@ class SeriesTest {
         val doc = HistoryDoc(
             at = listOf(0, 60, 120),
             traffic = mapOf(
-                "xrnloops" to TrafficSeries(reqs = listOf(3.0, null, 1.0), writes = listOf(1.0, null, null)),
+                "xrnloop" to TrafficSeries(reqs = listOf(3.0, null, 1.0), writes = listOf(1.0, null, null)),
                 "xrnrule" to TrafficSeries(reqs = listOf(2.0, null, 4.0)),
             ),
         )

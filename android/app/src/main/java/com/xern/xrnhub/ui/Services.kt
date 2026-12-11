@@ -156,7 +156,7 @@ fun ServicesPage(go: Go) {
 @Composable
 internal fun ServicesBody(now: NowDoc?, doc: ServicesDoc?, go: Go, refreshing: Boolean = false, refresh: () -> Unit = {}) {
     Page(refreshing, refresh, rememberLazyListState()) {
-        item { HubCard { ServiceRows(now, doc, go) } }
+        item { HubCard(null) { ServiceRows(now, doc, go) } }
         item {
             HubCard("Incidents") {
                 val names = now?.services.orEmpty().map { it.name }.ifEmpty { doc?.uptime?.keys?.toList().orEmpty() }

@@ -14,11 +14,20 @@ from hublib.health import BadHealth
 from hublib.log import HubLog
 
 NOW = ms(2026, 3, 10, 14)
+MINUTE = 60_000
+# The phone's step counter as xrnfit named it before it said "phone": Health Connect's package for
+# it, with a part that changed with each update, cut to 60 characters (made up here).
+OLD_PHONE = "com.android.healthconnect.phone.j0a1b2c3d4e5f6a7b8c9d0e1f2a3"
 
 
 def steps(rid, start, end, value, kind="steps"):
     """A steps record, or with [kind] another amount over a stretch: distance or active energy."""
     return {"id": rid, "kind": kind, "start": start, "end": end, "value": value}
+
+
+def minutes(prefix, first, count, each, kind="steps"):
+    """[count] one-minute records from [first], [each] in every one, as xrnfit sends the watch's."""
+    return [steps(f"{prefix}{i}", first + i * MINUTE, first + (i + 1) * MINUTE, each, kind) for i in range(count)]
 
 
 def beats(rid, *samples):
@@ -69,6 +78,49 @@ class Store(unittest.TestCase):
 
     def day(self, date):
         return health.days(self.db, date, date).get(date)
+
+
+class DeletingOne(Store):
+    """One record taken back by hand: a guest's weighing the scale saved as the owner's (xrnfit)."""
+
+    def setUp(self):
+        super().setUp()
+        self.put("xrnfit-scale", [weight("scale-1", ms(2026, 3, 9, 7), 78.4), weight("scale-2", ms(2026, 3, 10, 7), 61.0)])
+        self.put("import-renpho", [weight("r1", ms(2026, 3, 10, 7), 61.0)])
+
+    def gone(self, doc):
+        return health.delete_one(self.log, USER, doc)
+
+    def test_by_its_source_and_time_only_that_one_goes(self):
+        self.assertEqual(self.gone({"source": "xrnfit-scale", "kind": "weight", "at": ms(2026, 3, 10, 7)}), 1)
+        self.assertEqual([(s, r) for s, r, *_ in self.rows("weight")], [("xrnfit-scale", "scale-1"), ("import-renpho", "r1")])
+        self.assertEqual(self.day("2026-03-10")["weightKg"], 61.0, "the other source's weighing stays")
+
+    def test_by_its_id(self):
+        self.assertEqual(self.gone({"source": "import-renpho", "id": "r1"}), 1)
+        self.assertEqual(len(self.rows("weight")), 2)
+
+    def test_one_already_gone_deletes_nothing_and_is_no_error(self):
+        self.assertEqual(self.gone({"source": "xrnfit-scale", "id": "scale-9"}), 0)
+        self.assertEqual(self.gone({"source": "xrnfit-scale", "kind": "weight", "at": ms(2026, 3, 8, 7)}), 0)
+        self.assertEqual(self.gone({"source": "xrnfit-scale", "kind": "steps", "at": ms(2026, 3, 9, 7)}), 0)
+        self.assertEqual(len(self.rows("weight")), 3)
+
+    def test_a_heart_rate_record_goes_with_all_its_samples(self):
+        self.put("xrnfit-watch", [beats("hr1", (ms(2026, 3, 10, 8), 70), (ms(2026, 3, 10, 9), 72))])
+        self.assertEqual(self.gone({"source": "xrnfit-watch", "kind": "heart_rate", "at": ms(2026, 3, 10, 9)}), 1)
+        self.assertEqual(self.rows("heart_rate"), [])
+
+    def test_a_bad_ask_deletes_nothing(self):
+        for doc in (None, [], {}, {"id": "scale-1"}, {"source": "Bad Source", "id": "scale-1"},
+                    {"source": "xrnfit-scale"}, {"source": "xrnfit-scale", "id": "a b"},
+                    {"source": "xrnfit-scale", "kind": "weight"}, {"source": "xrnfit-scale", "kind": "mood", "at": 1},
+                    {"source": "xrnfit-scale", "kind": "weight", "at": "yesterday"},
+                    {"source": "xrnfit-scale", "kind": "weight", "at": True},
+                    {"source": "xrnfit-scale", "id": "scale-1", "kind": "weight", "at": ms(2026, 3, 9, 7)}):
+            with self.assertRaises(BadHealth, msg=repr(doc)):
+                self.gone(doc)
+        self.assertEqual(len(self.rows("weight")), 3)
 
 
 class Taking(Store):
@@ -130,18 +182,19 @@ class Taking(Store):
         self.assertEqual(sum(n for _, n in thirds), health.days(self.db, "2026-03-10", "2026-03-10")["2026-03-10"]["steps"])
 
     def test_buckets_take_the_source_that_counts_each_day(self):
-        self.put("com.android.healthconnect.phone", upsert=[
-            steps("p1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 1), 70),
-            steps("p2", ms(2026, 3, 11, 9), ms(2026, 3, 11, 9, 1), 80),
+        # Another app's steps don't add to the watch's day; on a day without the watch they count.
+        self.put("some-app", upsert=[
+            steps("a1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 1), 70),
+            steps("a2", ms(2026, 3, 11, 9), ms(2026, 3, 11, 9, 1), 80),
         ])
         self.put("xrnfit-watch", upsert=[steps("w1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 1), 50)])
         self.assertEqual(health.step_buckets(self.db, "2026-03-10", "2026-03-11", 60),
                          [(ms(2026, 3, 10, 9), 50), (ms(2026, 3, 11, 9), 80)])
 
     def test_a_days_distance_comes_from_one_source_as_its_steps_do(self):
-        # The watch and the phone both count metres; adding them would walk the day twice.
+        # The watch and an export both count metres; adding them would walk the day twice.
         at = ms(2026, 3, 10, 9)
-        self.put("com.android.healthconnect.phone", upsert=[steps("p", at, at + 3_600_000, 4000, kind="distance")])
+        self.put("import-googlefit", upsert=[steps("g", at, at + 3_600_000, 4000, kind="distance")])
         self.put("xrnfit-watch", upsert=[steps("w", at, at + 3_600_000, 3500, kind="distance")])
         self.assertEqual(health.days(self.db, "2026-03-10", "2026-03-10")["2026-03-10"]["distance"], 3500)
 
@@ -256,7 +309,7 @@ class Checking(Store):
         rec = {**weight("r1", ms(2026, 3, 10, 7, 5), 79.15), "body": body}
         health.write(self.log, USER, {"source": "import-renpho", "upsert": [rec]}, now_ms=NOW)
         found = health.weighings(self.log.db(USER), "2026-03-10", "2026-03-10")
-        self.assertEqual(found, [(ms(2026, 3, 10, 7, 5), 79.15, None, "import-renpho", body)])
+        self.assertEqual(found, [(ms(2026, 3, 10, 7, 5), 79.15, None, "import-renpho", body, "r1")])
 
     def test_bad_batches_are_refused(self):
         one = [weight("w", ms(2026, 3, 10, 7), 70)]
@@ -311,11 +364,17 @@ class Days(Store):
         self.assertEqual({k: night[k] for k in ("minutes", "light", "deep", "awake", "rem", "asleep")},
                          {"minutes": 280, "light": 100, "deep": 60, "awake": 20, "rem": 90, "asleep": 30})
 
-    def test_a_nap_and_the_night_make_the_days_sleep(self):
+    def test_a_nap_and_the_night_make_the_days_sleep_at_the_nights_times(self):
+        # Bedtime to waking from the night, not to the end of the afternoon's nap (it read 23:00 to 14:30).
         self.put(upsert=[sleep("night", ms(2026, 3, 9, 23), ms(2026, 3, 10, 6)),
                          sleep("nap", ms(2026, 3, 10, 14), ms(2026, 3, 10, 14, 30))])
         day = self.day("2026-03-10")["sleep"]
-        self.assertEqual((day["minutes"], day["start"], day["end"]), (450, ms(2026, 3, 9, 23), ms(2026, 3, 10, 14, 30)))
+        self.assertEqual((day["minutes"], day["start"], day["end"]), (450, ms(2026, 3, 9, 23), ms(2026, 3, 10, 6)))
+        # A shorter sleep before the night, and the night after it: the night's times all the same.
+        self.put(upsert=[sleep("doze", ms(2026, 3, 11, 0, 30), ms(2026, 3, 11, 1, 15)),
+                         sleep("late", ms(2026, 3, 11, 2), ms(2026, 3, 11, 9))])
+        day = self.day("2026-03-11")["sleep"]
+        self.assertEqual((day["minutes"], day["start"], day["end"]), (465, ms(2026, 3, 11, 2), ms(2026, 3, 11, 9)))
 
     def test_steps_count_on_the_day_they_start_on_this_machines_clock(self):
         self.put(upsert=[steps("late", ms(2026, 3, 9, 23, 30), ms(2026, 3, 9, 23, 59), 300),
@@ -334,10 +393,10 @@ class Days(Store):
         self.assertEqual((days["2026-03-09"]["steps"], days["2026-03-10"]["steps"]), (5000, 6000))
 
     def test_the_priority_runs_the_listed_sources_then_the_rest_by_name(self):
-        order = sorted(["zeta", "import-googlefit", "alpha", "gadgetbridge", "import-renpho", "xrnfit-scale",
-                        "import-mifitness", "xrnfit-watch"], key=health.rank)
+        order = sorted(["zeta", "import-googlefit", "alpha", "gadgetbridge", "import-renpho", "xrnfit-scale", "phone",
+                        "import-mifitness", "xrnfit-watch", OLD_PHONE], key=health.rank)
         self.assertEqual(order, ["xrnfit-watch", "gadgetbridge", "xrnfit-scale", "import-mifitness", "import-renpho",
-                                 "import-googlefit", "alpha", "zeta"])
+                                 "import-googlefit", OLD_PHONE, "phone", "alpha", "zeta"])
 
     def test_on_the_day_xrnfit_took_over_from_gadgetbridge_its_watch_data_counts(self):
         # Both sent the watch's file for that day: xrnfit's has the whole day, Gadgetbridge's stops early.
@@ -376,14 +435,108 @@ class Days(Store):
         self.put("xrnfit-scale", upsert=[weight("b", ms(2026, 3, 10, 21), 72.9, impedance=480)])
         self.assertEqual(self.day("2026-03-10")["weightKg"], 72.9)
         self.assertEqual(health.weighings(self.db, "2026-03-10", "2026-03-10"),
-                         [(ms(2026, 3, 10, 7), 72.4, None, "import-renpho", None),
-                          (ms(2026, 3, 10, 21), 72.9, 480, "xrnfit-scale", None)])
+                         [(ms(2026, 3, 10, 7), 72.4, None, "import-renpho", None, "a"),
+                          (ms(2026, 3, 10, 21), 72.9, 480, "xrnfit-scale", None, "b")])
 
     def test_nothing_held_reads_as_nothing(self):
         self.assertEqual(health.days(self.db, "2026-03-01", "2026-03-10"), {})
         self.assertIsNone(health.latest(self.db, "weight"))
         self.assertIsNone(health.latest_resting(self.db))
         self.assertEqual(health.held(self.db)["first"], None)
+
+
+class Carried(Store):
+    """Steps on a day the watch or the phone counts. The watch isn't worn every day, and where both
+    count they never agree, so each quarter hour is whichever counted more."""
+
+    def buckets(self, every):
+        return health.step_buckets(self.db, "2026-03-10", "2026-03-10", every)
+
+    def test_a_day_with_only_the_phones_steps_counts_them(self):
+        self.put("phone", upsert=[steps("p1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 10), 800),
+                                  steps("p2", ms(2026, 3, 10, 17), ms(2026, 3, 10, 17, 5), 300)])
+        self.assertEqual(self.day("2026-03-10")["steps"], 1100)
+        self.assertEqual(self.buckets(60), [(ms(2026, 3, 10, 9), 800), (ms(2026, 3, 10, 17), 300)])
+
+    def test_a_day_with_only_the_watchs_steps_counts_them(self):
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 9), 30, 40))
+        self.assertEqual(self.day("2026-03-10")["steps"], 1200)
+        self.assertEqual(self.buckets(15), [(ms(2026, 3, 10, 9), 600), (ms(2026, 3, 10, 9, 15), 600)])
+
+    def test_each_quarter_hour_counts_whichever_counted_more(self):
+        # 9:00 to 9:15 the watch has 300 and the phone 250; 9:15 to 9:30 the watch 150 and the phone
+        # 400; 9:30 to 9:45 the watch was off and the phone has 200. Both counted the same walking
+        # while the watch was on: the watch's 300, the phone's 400 and 200, not the 1,300 they add up to.
+        self.put("xrnfit-watch", upsert=minutes("a", ms(2026, 3, 10, 9), 15, 20) + minutes("b", ms(2026, 3, 10, 9, 15), 15, 10))
+        self.put("phone", upsert=[steps("p1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 10), 250),
+                                  steps("p2", ms(2026, 3, 10, 9, 15), ms(2026, 3, 10, 9, 25), 400),
+                                  steps("p3", ms(2026, 3, 10, 9, 30), ms(2026, 3, 10, 9, 40), 200)])
+        self.assertEqual(self.day("2026-03-10")["steps"], 900)  # the watch first: 650, its 450 and the phone's 200
+        self.assertEqual(self.buckets(15), [(ms(2026, 3, 10, 9), 300), (ms(2026, 3, 10, 9, 15), 400),
+                                            (ms(2026, 3, 10, 9, 30), 200)])
+        by_minute = self.buckets(1)  # the watch's minutes, then the phone's ten and ten shared out
+        self.assertEqual(by_minute, [(ms(2026, 3, 10, 9, m), 20) for m in range(15)]
+                         + [(ms(2026, 3, 10, 9, m), 40) for m in range(15, 25)]
+                         + [(ms(2026, 3, 10, 9, m), 20) for m in range(30, 40)])
+        self.assertEqual(daybook.body_view(self.db, date(2026, 3, 10))["steps"], 900)  # Today's health card
+
+    def test_a_quarter_hour_the_watch_has_nothing_in_is_the_phones(self):
+        # A record of none from the watch is a gap all the same.
+        self.put("xrnfit-watch", upsert=[steps("w0", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 1), 0, kind="distance")])
+        self.put("phone", upsert=[steps("p", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 5), 300, kind="distance")])
+        self.assertEqual(self.day("2026-03-10")["distance"], 300)  # the old rule: the watch's 0
+
+    def test_the_phone_fills_the_hours_the_watch_was_off(self):
+        # The watch worn from 9:00 to 11:00, the phone carried from 8:00 to 20:00: the day is the
+        # phone's hours either side and the watch's two, where it counted more.
+        self.put("phone", upsert=[steps(f"p{h}", ms(2026, 3, 10, h), ms(2026, 3, 10, h + 1), 1000) for h in range(8, 20)])
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 9), 120, 20))
+        self.assertEqual(self.day("2026-03-10")["steps"], 12_400)  # the old rule: the watch's 2,400
+        self.assertEqual(self.buckets(60), [(ms(2026, 3, 10, h), 1200 if h in (9, 10) else 1000) for h in range(8, 20)])
+        self.assertEqual(daybook.body_view(self.db, date(2026, 3, 10))["steps"], 12_400)  # Today's health card
+
+    def test_the_phone_under_its_old_name_is_the_phone_and_a_record_sent_twice_counts_once(self):
+        # The name changed at 12:05, inside a quarter hour: both halves count. And after a start
+        # over, xrnfit sends what Health Connect still holds again, under the new name.
+        self.put(OLD_PHONE, upsert=[steps("p1", ms(2026, 3, 10, 12), ms(2026, 3, 10, 12, 5), 300)])
+        self.put("phone", upsert=[steps("p2", ms(2026, 3, 10, 12, 5), ms(2026, 3, 10, 12, 10), 200),
+                                  steps("p1", ms(2026, 3, 10, 12), ms(2026, 3, 10, 12, 5), 300)])
+        self.assertEqual(self.day("2026-03-10")["steps"], 500)
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 9), 15, 10))
+        self.assertEqual(self.day("2026-03-10")["steps"], 650)  # the old rule: the watch's 150
+        self.assertEqual(sum(n for _, n in self.buckets(1)), 650)
+
+    def test_an_imported_day_keeps_its_one_source(self):
+        # With no watch that day, an old app's export counts alone, as it always has.
+        self.put("import-googlefit", upsert=[steps("g", ms(2026, 3, 10, 9), ms(2026, 3, 10, 10), 600)])
+        self.put("phone", upsert=[steps("p", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 30), 900)])
+        self.assertEqual(self.day("2026-03-10")["steps"], 600)
+        # With the watch, the watch and the phone count, and the export doesn't add to them.
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 18), 10, 30))
+        self.assertEqual(self.day("2026-03-10")["steps"], 1200)
+
+    def test_distance_and_active_energy_count_as_steps_do(self):
+        # The phone writes metres and kcal beside its steps, 1,000 m and 25 kcal a quarter hour. The
+        # watch's 1,200 m stand for 9:00 to 9:15, where they're more; its 450 m from 9:15 and its 15
+        # kcal are less than the phone's, so the phone's count there.
+        at = ms(2026, 3, 10, 9)
+        self.put("phone", upsert=[steps("pd", at, at + 3_600_000, 4000, kind="distance"),
+                                  steps("pe", at, at + 3_600_000, 100, kind="active_energy")])
+        self.put("xrnfit-watch", upsert=minutes("d", at, 15, 80, kind="distance") + minutes("d2", at + 15 * 60_000, 15, 30, kind="distance")
+                 + minutes("e", at, 15, 1, kind="active_energy"))
+        day = self.day("2026-03-10")
+        self.assertEqual((day["distance"], day["activeEnergy"]), (4200, 100))  # the watch first: 3,650 and 90
+
+    def test_a_record_across_a_quarter_hours_edge_is_shared_and_the_buckets_add_up(self):
+        # The phone's 100 from 9:10 to 9:20: 50 before 9:15, alone there, so it counts; 50 after,
+        # where the watch has 60, so the watch's count.
+        self.put("phone", upsert=[steps("p", ms(2026, 3, 10, 9, 10), ms(2026, 3, 10, 9, 20), 100)])
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 9, 15), 2, 30))
+        by_minute = self.buckets(1)
+        self.assertEqual(by_minute, [(ms(2026, 3, 10, 9, m), 10) for m in range(10, 15)]
+                         + [(ms(2026, 3, 10, 9, 15), 30), (ms(2026, 3, 10, 9, 16), 30)])
+        self.assertEqual(sum(n for _, n in by_minute), self.day("2026-03-10")["steps"])
+        self.assertEqual(self.day("2026-03-10")["steps"], 110)
 
 
 class Indexes(Store):
@@ -439,3 +592,158 @@ class Indexes(Store):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Exporting(Store):
+    """`health export` and the Data page's download: the only copy of the history, written out whole."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = {
+            "gadgetbridge": [steps("s1", NOW - 10 * MINUTE, NOW - 9 * MINUTE, 120),
+                             beats("h1", (NOW - 5 * MINUTE, 61), (NOW - 4 * MINUTE, 64.5)),
+                             sleep("n1", NOW - 9 * 3_600_000, NOW - 2 * 3_600_000,
+                                   (NOW - 9 * 3_600_000, NOW - 5 * 3_600_000, "light"),
+                                   (NOW - 5 * 3_600_000, NOW - 2 * 3_600_000, "deep"))],
+            "xrnfit-scale": [{**weight("w1", NOW - 60 * MINUTE, 71.4, impedance=480), "body": {"fat": 18.5}}],
+            "phone": [steps("d1", ms(2026, 3, 8, 9), ms(2026, 3, 8, 10), 3000, kind="distance")],
+        }
+        for source, records in self.sent.items():
+            self.put(source, records)
+
+    def text(self, fmt, lo=None, hi=None):
+        return "".join(health.export(self.db, fmt, lo, hi, now_ms=NOW))
+
+    def test_json_holds_each_record_as_it_was_sent(self):
+        import json
+
+        doc = json.loads(self.text("json"))
+        self.assertEqual((doc["from"], doc["to"]), (None, None))
+        got = {(r.pop("source"), r["id"]): r for r in doc["records"]}
+        sleep_back = got[("gadgetbridge", "n1")]
+        self.assertEqual(sleep_back.pop("minutes"), 420)
+        self.assertEqual(sleep_back, self.sent["gadgetbridge"][2])
+        self.assertEqual(got[("gadgetbridge", "s1")], self.sent["gadgetbridge"][0])
+        self.assertEqual(got[("gadgetbridge", "h1")], self.sent["gadgetbridge"][1])
+        self.assertEqual(got[("xrnfit-scale", "w1")], self.sent["xrnfit-scale"][0])
+        self.assertEqual(got[("phone", "d1")], self.sent["phone"][0])
+        self.assertEqual(len(got), 5)
+
+    def test_a_json_copy_posted_back_gives_the_same_rows(self):
+        import json
+
+        before = self.db.execute("SELECT * FROM health ORDER BY source, rid, start").fetchall()
+        doc = json.loads(self.text("json"))
+        self.db.execute("DELETE FROM health")
+        self.db.commit()
+        by_source = {}
+        for record in doc["records"]:
+            by_source.setdefault(record.pop("source"), []).append(record)
+        for source, records in by_source.items():
+            self.put(source, records)
+        after = self.db.execute("SELECT * FROM health ORDER BY source, rid, start").fetchall()
+        self.assertEqual(after, before)
+
+    def test_csv_has_a_line_a_row_with_exact_times(self):
+        import csv
+        import io
+        from datetime import datetime
+
+        lines = list(csv.reader(io.StringIO(self.text("csv"))))
+        self.assertEqual(tuple(lines[0]), health.EXPORT_COLUMNS)
+        self.assertEqual(len(lines) - 1, self.db.execute("SELECT COUNT(*) FROM health").fetchone()[0])
+        beat = next(line for line in lines if line[1] == "h1" and line[6] == "64.5")
+        self.assertEqual(datetime.fromisoformat(beat[4]).timestamp() * 1000, NOW - 4 * MINUTE)
+        self.assertEqual((beat[2], beat[5], beat[7]), ("heart_rate", "", ""))
+        weighed = next(line for line in lines if line[1] == "w1")
+        self.assertEqual(weighed[6], "71.4")
+        self.assertIn('"impedance":480', weighed[7])
+
+    def test_a_range_keeps_its_days_only(self):
+        import json
+
+        doc = json.loads(self.text("json", "2026-03-08", "2026-03-08"))
+        self.assertEqual([r["id"] for r in doc["records"]], ["d1"])
+        self.assertEqual((doc["from"], doc["to"]), ("2026-03-08", "2026-03-08"))
+        self.assertEqual(json.loads(self.text("json", "2026-03-11"))["records"], [])
+        self.assertEqual(len(json.loads(self.text("json", None, "2026-03-09"))["records"]), 1)
+
+    def test_a_long_history_comes_out_whole_across_batches(self):
+        import json
+
+        many = [steps(f"m{i}", ms(2026, 3, 1) + i * MINUTE, ms(2026, 3, 1) + (i + 1) * MINUTE, 1)
+                for i in range(health.EXPORT_BATCH * 2 + 7)]
+        for part in range(0, len(many), health.MAX_RECORDS):
+            self.put("xrnfit-watch", many[part:part + health.MAX_RECORDS])
+        pieces = list(health.export(self.db, "json", now_ms=NOW))
+        self.assertGreater(len(pieces), 3, "written out a batch at a time")
+        ids = [r["id"] for r in json.loads("".join(pieces))["records"]]
+        self.assertEqual(len(ids), len(many) + 5)
+        self.assertEqual(len(set(ids)), len(ids))
+
+    def test_an_empty_store_exports_an_empty_list(self):
+        import json
+
+        self.db.execute("DELETE FROM health")
+        self.assertEqual(json.loads(self.text("json"))["records"], [])
+        self.assertEqual(self.text("csv").splitlines(), [",".join(health.EXPORT_COLUMNS)])
+
+    def test_the_file_is_named_by_its_days(self):
+        self.assertEqual(health.export_name("csv", today="2026-12-04"), "health-2026-12-04.csv")
+        self.assertEqual(health.export_name("json", "2026-01-01", "2026-06-30", "2026-12-04"),
+                         "health-2026-01-01-to-2026-06-30.json")
+        self.assertEqual(health.export_name("json", "2026-01-01", None, "2026-12-04"), "health-2026-01-01-to-2026-12-04.json")
+
+
+class ExportCommand(Store):
+    """`xrnhub.py health export` on the server: a file written there, and nothing sent anywhere."""
+
+    def setUp(self):
+        super().setUp()
+        import bcrypt
+
+        self.put("xrnfit-scale", [weight("w1", NOW, 70.2)])
+        self.put("gadgetbridge", [steps("s1", ms(2026, 2, 1, 9), ms(2026, 2, 1, 10), 900)])
+        self.users = os.path.join(self.folder, "htpasswd")
+        with open(self.users, "w") as f:
+            f.write(f"{USER}:{bcrypt.hashpw(b'pw', bcrypt.gensalt(4)).decode()}\n")
+
+    def run_cli(self, *args):
+        import subprocess
+        import sys
+
+        from support import ROOT
+
+        return subprocess.run([sys.executable, os.path.join(ROOT, "server", "xrnhub.py"), "health", "export",
+                               "--data", self.folder, "--users", self.users, *args],
+                              cwd=self.folder, capture_output=True, text=True, timeout=30)
+
+    def test_it_writes_a_file_only_the_owner_reads(self):
+        import json
+
+        done = self.run_cli("--format", "json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        path = os.path.join(self.folder, f"health-{date.today().isoformat()}.json")
+        self.assertEqual(sorted(r["id"] for r in json.load(open(path))["records"]), ["s1", "w1"])
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertIn("2 rows", done.stderr)
+        self.assertEqual(done.stdout, "")
+
+    def test_a_range_and_csv_to_a_chosen_file(self):
+        out = os.path.join(self.folder, "march.csv")
+        done = self.run_cli("--from", "2026-03-01", "--to", "2026-03-31", "--format", "csv", "--out", out)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = open(out).read().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[1].startswith("xrnfit-scale,w1,weight,2026-03-10,"))
+
+    def test_standard_output_with_a_dash(self):
+        done = self.run_cli("--format", "csv", "--out", "-")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(done.stdout.splitlines()), 3)
+
+    def test_bad_input_is_refused_without_a_file(self):
+        for args in (("--from", "2026-13-01"), ("--from", "2026-03-02", "--to", "2026-03-01"), ("--user", "nobody")):
+            done = self.run_cli(*args)
+            self.assertNotEqual(done.returncode, 0, args)
+        self.assertFalse([n for n in os.listdir(self.folder) if n.startswith("health-")])

@@ -50,9 +50,19 @@ import com.xern.xrnhub.data.AppsDoc
 import com.xern.xrnhub.data.HubApp
 import com.xern.xrnhub.data.Installed
 import com.xern.xrnhub.data.Fact
+import com.xern.xrnhub.data.Install
+import com.xern.xrnhub.data.KEYBOARD
+import com.xern.xrnhub.data.KeyboardRelease
+import com.xern.xrnhub.data.KeyboardUpdater
+import com.xern.xrnhub.data.WordsLift
+import com.xern.xrnhub.data.WordsSync
 import com.xern.xrnhub.data.appsInOrder
 import com.xern.xrnhub.data.factsOf
 import com.xern.xrnhub.data.newerRelease
+import com.xern.xrnhub.data.Tap
+import com.xern.xrnhub.data.readyWords
+import com.xern.xrnhub.data.tapDoes
+import com.xern.xrnhub.data.tapWords
 import com.xern.xrnhub.data.updateWords
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +71,7 @@ import kotlinx.coroutines.withContext
 @DrawableRes
 private fun appLogo(name: String): Int? = when (name) {
     "xrncal" -> R.drawable.logo_xrncal
-    "xrnloops" -> R.drawable.logo_xrnloops
+    "xrnloop" -> R.drawable.logo_xrnloop
     "xrnrule" -> R.drawable.logo_xrnrule
     "xrnwal" -> R.drawable.logo_xrnwal
     "xrnhome" -> R.drawable.logo_xrnhome
@@ -71,10 +81,14 @@ private fun appLogo(name: String): Int? = when (name) {
     "xrnmail" -> R.drawable.logo_xrnmail
     "xrntube" -> R.drawable.logo_xrntube
     "xrnsoc" -> R.drawable.logo_xrnsoc
+    "xrnmark" -> R.drawable.logo_xrnmark
     "xrnmoni" -> R.drawable.logo_xrnmoni
+    "xrndrop" -> R.drawable.logo_xrndrop
+    "xrndocs" -> R.drawable.logo_xrndocs
+    "xrncards" -> R.drawable.logo_xrncards
     "xrnkey" -> R.drawable.logo_xrnkey
     "xrnsheet" -> R.drawable.logo_xrnsheet
-    "xrninsta" -> R.drawable.logo_xrninsta
+    "xrnins" -> R.drawable.logo_xrnins
     "xrnchips" -> R.drawable.logo_xrnchips
     "xrnlatro" -> R.drawable.logo_xrnlatro
     "xrnhub" -> R.drawable.logo_xrnhub
@@ -120,18 +134,42 @@ fun AppsPage() {
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes += 1 }
     val packages = doc.value?.apps?.mapNotNull { it.packageName }.orEmpty()
-    LaunchedEffect(packages, resumes) {
+    // And once the keyboard update this app installs has gone in, which needn't leave the app.
+    LaunchedEffect(packages, resumes, KeyboardUpdater.putIn) {
         installed = withContext(Dispatchers.IO) { installedOn(context.packageManager, packages) }
     }
     val data = doc.value ?: return Waiting(doc.failed)
-    val address = LocalModel.current.session?.address
+    val model = LocalModel.current
+    val address = model.session?.address
+    // xrnkey's card also has its update, which this app installs, and its words' sync.
+    val keyboard = KeyboardCard(
+        model.keyboardOffer, KeyboardUpdater.state, model.wordsSync.words, model::installKeyboard,
+        paused = model.wordsSync == WordsSync.Paused, onLift = model::liftWords, question = KeyboardUpdater.question != null,
+    )
 
     Page(doc.loading, doc::refresh) {
         appsInOrder(data).forEach { app ->
-            item(key = "app-${app.name}") { AppCard(app, app.packageName?.let { installed[it] }, address) }
+            item(key = "app-${app.name}") {
+                AppCard(app, app.packageName?.let { installed[it] }, address, keyboard.takeIf { app.packageName == KEYBOARD })
+            }
         }
     }
 }
+
+/**
+ * What xrnkey's card adds: the update this app can install, how that's going, and the words' sync,
+ * with the owner's two ways out of a paused one.
+ */
+internal class KeyboardCard(
+    val update: KeyboardRelease?,
+    val install: Install,
+    val words: String,
+    val onInstall: () -> Unit,
+    val paused: Boolean = false,
+    val onLift: (WordsLift) -> Unit = {},
+    /** Whether Android's question is held to ask again. */
+    val question: Boolean = false,
+)
 
 @Composable
 private fun AppLogo(name: String, size: Dp) {
@@ -145,10 +183,10 @@ private fun AppLogo(name: String, size: Dp) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AppCard(app: HubApp, installed: Installed?, address: String?) {
+internal fun AppCard(app: HubApp, installed: Installed?, address: String?, keyboard: KeyboardCard? = null) {
     val p = colors
     val uri = LocalUriHandler.current
-    HubCard {
+    HubCard(null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppLogo(app.name, 44.dp)
             Spacer(Modifier.width(12.dp))
@@ -160,16 +198,21 @@ internal fun AppCard(app: HubApp, installed: Installed?, address: String?) {
                 }
             }
         }
-        Facts(app, installed)
+        Facts(app, installed, keyboard)
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Visibility(app.isPublic)
+            Visibility(app.isPublic, app.repos.size > 1)
             Spacer(Modifier.weight(1f))
             val page = app.web?.let { path -> address?.let { runCatching { URI(it).resolve(path).toString() }.getOrNull() } }
             // Out by the link's own padding, so its words line up with the facts above.
             Row(Modifier.offset(x = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 // openUri throws when nothing on the phone opens links; a tap that does nothing is better.
-                if (page != null) CardLink("Open", filled = true) { runCatching { uri.openUri(page) } }
-                if (app.repoUrl.isNotEmpty()) CardLink("GitHub") { runCatching { uri.openUri(app.repoUrl) } }
+                if (page != null) CardLink("Open", filled = true) { val _ = runCatching { uri.openUri(page) } }
+                // An app in more than one repo links each, by the place it's for.
+                if (app.repos.size > 1) {
+                    app.repos.forEach { repo -> CardLink(repo.on ?: repo.repo) { val _ = runCatching { uri.openUri(repo.url) } } }
+                } else if (app.repoUrl.isNotEmpty()) {
+                    CardLink("GitHub") { val _ = runCatching { uri.openUri(app.repoUrl) } }
+                }
             }
         }
     }
@@ -191,12 +234,12 @@ private fun Place(place: String) {
 }
 
 @Composable
-private fun Visibility(isPublic: Boolean) {
+private fun Visibility(isPublic: Boolean, several: Boolean) {
     val p = colors
     val shape = RoundedCornerShape(50)
     val base = Modifier.clip(shape)
     Text(
-        if (isPublic) "Public repo" else "Private repo",
+        (if (isPublic) "Public " else "Private ") + (if (several) "repos" else "repo"),
         (if (isPublic) base.border(1.dp, p.outline, shape) else base.background(p.surface2)).padding(horizontal = 8.dp, vertical = 2.dp),
         style = Type.label,
         color = if (isPublic) p.text else p.muted,
@@ -219,16 +262,19 @@ private fun CardLink(text: String, filled: Boolean = false, onClick: () -> Unit)
 }
 
 @Composable
-private fun Facts(app: HubApp, installed: Installed?) {
+private fun Facts(app: HubApp, installed: Installed?, keyboard: KeyboardCard?) {
     val p = colors
-    val rows = factsOf(app, installed)
+    val rows = factsOf(app, installed) + listOfNotNull(keyboard?.let { Fact("Words", it.words, bad = it.paused) })
     val news = newerRelease(app, installed)
     if (rows.isEmpty()) return
     Spacer(Modifier.height(10.dp))
     Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
     Spacer(Modifier.height(6.dp))
     rows.forEach { FactLine(it) }
-    if (news != null && installed != null) {
+    if (keyboard != null) {
+        if (keyboard.paused) PausedWordsRow(keyboard.onLift)
+        KeyboardUpdateRow(keyboard)
+    } else if (news != null && installed != null) {
         Text(
             updateWords(news),
             Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(p.warnBg)
@@ -237,6 +283,49 @@ private fun Facts(app: HubApp, installed: Installed?) {
             color = p.warn,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+/** A words sync paused for deleting too much: put the hub's words back, or delete them everywhere (two taps). */
+@Composable
+private fun PausedWordsRow(lift: (WordsLift) -> Unit) {
+    var sure by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp).offset(x = 10.dp), horizontalArrangement = Arrangement.End) {
+        CardLink("Restore", filled = true) {
+            sure = false
+            lift(WordsLift.Restore)
+        }
+        CardLink(if (sure) "Confirm delete" else "Delete everywhere") {
+            if (!sure) {
+                sure = true
+            } else {
+                sure = false
+                lift(WordsLift.DeleteEverywhere)
+            }
+        }
+    }
+}
+
+/** "Keyboard update ready · 0.10.0", installed on a tap; then how it's going. */
+@Composable
+private fun KeyboardUpdateRow(keyboard: KeyboardCard) {
+    val p = colors
+    val update = keyboard.update
+    val tap = tapDoes(keyboard.install, keyboard.question)
+    if (update != null) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(p.warnBg)
+                .clickable(enabled = tap != Tap.NOTHING, onClick = keyboard.onInstall)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(readyWords(update), Modifier.weight(1f), style = Type.body, color = p.warn, fontWeight = FontWeight.Medium)
+            Text(tapWords(keyboard.install, keyboard.question), style = Type.label.copy(fontSize = 13.sp), color = p.warn, fontWeight = FontWeight.Medium)
+        }
+    }
+    keyboard.install.words?.let { said ->
+        Text(said, Modifier.fillMaxWidth().padding(top = 6.dp), style = Type.small,
+            color = if (keyboard.install is Install.Failed) p.bad else p.muted, textAlign = TextAlign.End)
     }
 }
 

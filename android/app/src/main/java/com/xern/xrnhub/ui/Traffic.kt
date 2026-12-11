@@ -60,8 +60,9 @@ fun TrafficPage(go: Go) {
     var range by rememberSaveable { mutableStateOf("1h") }
     val doc = rememberDoc<TrafficDoc>("api/server/traffic?range=$range")
     val history = rememberDoc<HistoryDoc>("api/server/history?range=$range")
+    // The feed's times are the server's, so its last 15 minutes end at the server's now, not the phone's.
     TrafficBody(
-        doc.value, history.value, model.now?.feed.orEmpty(), range, { range = it }, go,
+        doc.value, history.value, model.now?.feed.orEmpty(), range, { range = it }, go, model.serverNow().toDouble(),
         refreshing = doc.loading, refresh = { doc.refresh(); history.refresh() },
     )
 }
@@ -74,7 +75,7 @@ internal fun TrafficBody(
     range: String,
     onRange: (String) -> Unit,
     go: Go,
-    nowMs: Double = System.currentTimeMillis().toDouble(),
+    nowMs: Double,
     refreshing: Boolean = false,
     refresh: () -> Unit = {},
 ) {

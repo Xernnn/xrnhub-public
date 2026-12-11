@@ -1,9 +1,11 @@
-"""The hub's own records, one SQLite file per user: events apps send, which nudges fired, and the
-health records the phone sends (hublib/health.py has those).
+"""The hub's own records, one SQLite file per user: events apps send, which nudges fired, the
+health records the phone sends (hublib/health.py has those) and the keyboard's personal words
+(hublib/keyboard.py).
 
 Everything else the hub shows is read fresh from the other services, so this is the only data here
-that needs a backup. Events and nudges are kept 400 days; health records are kept for good, since
-there's no other copy.
+that needs a backup. Events and nudges are kept 400 days; health records and the keyboard's words
+are kept for good, since there's no other copy of either; a deleted word's tombstone is kept 90 days,
+for the devices that have been away (keyboard.purge).
 """
 import json
 import os
@@ -12,7 +14,7 @@ import sqlite3
 import threading
 import time
 
-from . import health
+from . import health, keyboard
 
 KEEP_DAYS = 400
 APP_NAME = re.compile(r"xrn[a-z]{2,20}")
@@ -86,7 +88,7 @@ class HubLog:
             with self.prepare_lock:
                 if user not in self.prepared:
                     conn.execute("PRAGMA journal_mode=WAL")
-                    conn.executescript(SCHEMA + health.SCHEMA)
+                    conn.executescript(SCHEMA + health.SCHEMA + keyboard.SCHEMA)
                     if "dismissed" not in [c[1] for c in conn.execute("PRAGMA table_info(fired)")]:
                         conn.execute("ALTER TABLE fired ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
                     self.prepared.add(user)
@@ -126,11 +128,18 @@ class HubLog:
             found.append({"at": at, "app": name, "kind": kind, "title": title, "value": value, "detail": extra})
         return found
 
-    def latest(self, user, app):
-        """The newest event from [app], or None; xrnmail's says when the next batch lands."""
-        row = self.db(user).execute(
-            "SELECT at, kind, value, detail FROM events WHERE app = ? ORDER BY at DESC LIMIT 1", (app,),
-        ).fetchone()
+    def latest(self, user, app, kind=None):
+        """The newest event from [app] (of [kind], if given), or None; xrnmail's says when the next
+        batch lands, the laptop's state.privacy what its privacy check last found."""
+        if kind is None:
+            row = self.db(user).execute(
+                "SELECT at, kind, value, detail FROM events WHERE app = ? ORDER BY at DESC LIMIT 1", (app,),
+            ).fetchone()
+        else:
+            row = self.db(user).execute(
+                "SELECT at, kind, value, detail FROM events WHERE app = ? AND kind = ? ORDER BY at DESC LIMIT 1",
+                (app, kind),
+            ).fetchone()
         if not row:
             return None
         try:
@@ -164,3 +173,4 @@ class HubLog:
         with db:
             db.execute("DELETE FROM events WHERE at < ?", (cut,))
             db.execute("DELETE FROM fired WHERE at < ?", (cut,))
+        keyboard.purge(db)

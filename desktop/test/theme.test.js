@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { scratchDir } = require('./scratch')
 const theme = require('../theme')
 
 // The shape of an Omarchy theme's colors.toml (this one made up).
@@ -49,7 +50,7 @@ test('without a usable theme the frame is the hub\'s own, light or dark as the s
 test('lines that aren\'t key = "value" are skipped, and a missing file is no theme', () => {
   assert.deepEqual(theme.parseColors('[section]\nmode = dark\n  accent = "#112233" # note\nbad line\n'), { accent: '#112233' })
   assert.equal(theme.readColors(path.join(os.tmpdir(), 'no-such-theme', 'colors.toml')), null)
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xrnhub-theme-'))
+  const dir = scratchDir('theme')
   fs.writeFileSync(path.join(dir, 'colors.toml'), DARK)
   assert.equal(theme.readColors(path.join(dir, 'colors.toml')).background, '#101315')
   assert.equal(theme.themeFile('/u/alex'), '/u/alex/.local/state/omarchy/current/theme/colors.toml')

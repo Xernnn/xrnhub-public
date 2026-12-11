@@ -1,6 +1,8 @@
-// The tap grid. A tick goes straight to xrnloops' own API on this origin, under
-// the shared sign-in, so it lands exactly as if the xrnloops app had made it: its phone app and
-// xrnrule see it on their next sync, and the hub's server stays read-only on xrnloops' data.
+// The tap grid. A tick goes straight to xrnloop's own API on this origin, under
+// the shared sign-in, so it lands exactly as if the xrnloop app had made it: its phone app and
+// xrnrule see it on their next sync, and the hub's server stays read-only on xrnloop's data.
+// The server says where that API is (`writeTo` beside the day's habits), since it has moved
+// once: xrnloop was xrnloops until 2026-11-30.
 
 import { api, fill, glyphClass, h, ring, svg, toast } from "./dom.js";
 
@@ -10,8 +12,9 @@ const SKIP = 3;
 const LONG_PRESS_MS = 450;
 const NUMERIC = 1;
 const AT_MOST = 1;
+const WRITE_TO = "/xrnloop/api/changes"; // where a hub that doesn't say sends them
 
-// xrnloops' habit colours, so a habit looks the same in both apps.
+// xrnloop's habit colours, so a habit looks the same in both apps.
 const COLORS_LIGHT = [
   "#D32F2F", "#E64A19", "#F57C00", "#FF8F00", "#F9A825", "#AFB42B", "#7CB342", "#388E3C",
   "#00897B", "#00ACC1", "#039BE5", "#1976D2", "#303F9F", "#5E35B1", "#8E24AA", "#D81B60",
@@ -64,11 +67,11 @@ export function takeChanged() {
 }
 
 /** Sends writes one at a time, in order, so two quick taps can't arrive backwards. */
-function send(entries) {
+function send(entries, writeTo) {
   writing += 1;
   changed = true;
   const run = async () => {
-    const res = await api("/xrnloops/api/changes", {
+    const res = await api(writeTo || WRITE_TO, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ habits: [], entries }),
@@ -87,21 +90,23 @@ function send(entries) {
  * come back and it redraws again. A record that lost to a newer one is a sign another device
  * wrote: `onStale` fetches the truth.
  */
-export async function writeRows(changes, day, { onChange, onStale, onError }) {
-  const before = changes.map(({ row }) => [row, row.value, row.mtime]);
+export async function writeRows(changes, day, { writeTo, onChange, onStale, onError }) {
+  const before = changes.map(({ row }) => [row, row.value, row.mtime, row.auto]);
   const entries = changes.map(({ row, value }) => {
     setValue(row, value);
+    row.auto = null; // xrnloop's server drops its rule's mark on a write that changes the day
     row.mtime = Math.max(Date.now(), (row.mtime ?? 0) + 1);
     return { habit: row.id, date: day, value, notes: row.notes ?? "", mtime: row.mtime };
   });
   onChange();
   try {
-    const done = await send(entries);
+    const done = await send(entries, writeTo);
     if (done.rejected?.entries?.length) onStale();
   } catch (e) {
-    for (const [row, value, mtime] of before) {
+    for (const [row, value, mtime, auto] of before) {
       setValue(row, value);
       row.mtime = mtime;
+      row.auto = auto;
     }
     onChange();
     onError(e);
@@ -111,6 +116,12 @@ export async function writeRows(changes, day, { onChange, onStale, onError }) {
 function tick() {
   return svg("svg", { viewBox: "0 0 16 16", class: "tick", "aria-hidden": "true" },
     svg("path", { d: "M3.4 8.4 6.6 11.4 12.6 4.8" }));
+}
+
+/** A tick xrnloop's server wrote by one of its rules (a weighing, the calendar, ...), not a tap. */
+function bolt() {
+  return svg("svg", { viewBox: "0 0 16 16", class: "bolt", "aria-hidden": "true" },
+    svg("path", { d: "M9.2 1.5 3.6 9h4l-1 5.5L12.4 7h-4z" }));
 }
 
 function padlock() {
@@ -128,12 +139,13 @@ function checkTile(row, { key, write, unlocks }) {
   let pressed = false;
   const draw = () => {
     button.className = `tile ${row.done ? "done" : ""} ${row.skipped ? "skipped" : ""}`;
-    const state = row.done ? "done" : row.skipped ? "skipped" : "not done";
+    const state = `${row.done ? "done" : row.skipped ? "skipped" : "not done"}${row.auto ? " by the server" : ""}`;
     button.setAttribute("aria-label", `${row.name} ${state}${row.streak > 1 ? `, ${row.streak} days running` : ""}`);
     button.setAttribute("aria-pressed", String(row.done));
     fill(button,
       h("span", { class: glyphClass(row.name) }, row.name),
-      row.done && h("span", { class: "badge" }, tick()),
+      row.done && h("span", { class: `badge${row.auto ? " auto" : ""}` }, row.auto ? bolt() : tick()),
+      !row.done && !row.skipped && row.auto && h("span", { class: "badge rest auto" }, bolt()),
       row.skipped && h("span", { class: "badge rest" }, "–"),
       row.streak > 1 && h("span", { class: "streak" }, row.streak),
       unlocks && h("span", { class: "unlocks" }, padlock()),
@@ -199,14 +211,18 @@ function numberTile(row, { key, write, unlocks }) {
   return { el: box, draw, press: more };
 }
 
-/** The grid for one day. `locks` maps a habit id to the block it opens; `onChange` follows every tap. */
-export function habitGrid(rows, day, { locks = {}, onChange, onStale, keys = false }) {
+/**
+ * The grid for one day. `locks` maps a habit id to the block it opens; `onChange` follows every tap;
+ * `writeTo` is where the ticks go, as the day's answer says.
+ */
+export function habitGrid(rows, day, { writeTo, locks = {}, onChange, onStale, keys = false }) {
   const tiles = [];
   const redraw = () => {
     for (const tile of tiles) tile.draw();
     onChange();
   };
   const write = (changes) => writeRows(changes, day, {
+    writeTo,
     onChange: redraw,
     onStale,
     onError: () => toast("Not saved. Check the connection."),

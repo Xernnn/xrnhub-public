@@ -37,10 +37,9 @@ STATUS = {
 }
 BATTERY = {"percentage": 100, "plugged": "PLUGGED_AC", "status": "FULL", "health": "GOOD", "temperature": 24.0, "voltage": 4406}
 WIFI = {"supplicant_state": "COMPLETED", "rssi": -52, "link_speed_mbps": 433, "frequency_mhz": 5220, "ssid": "home", "bssid": "aa:bb"}
-FUNNEL = """https://example.ts.net (Funnel on)
-|-- /          proxy http://127.0.0.1:5232
-|-- /xrnhub    proxy http://127.0.0.1:5238
-"""
+FUNNEL = "https://example.ts.net (Funnel on)\n" + "".join(
+    f"|-- {'/' if s.name == 'calendar' else '/' + s.name}    proxy http://127.0.0.1:{s.port}\n"
+    for s in machine.SERVICES if s.port)
 
 
 class Base(unittest.TestCase):
@@ -141,7 +140,8 @@ class Reading(Base):
         self.assertNotIn("198.51.100.4", json.dumps(found))
 
     def test_public_paths(self):
-        self.assertEqual(self.mac.funnel(), ["/", "/xrnhub"])
+        self.assertEqual(self.mac.funnel()[:2], ["/", "/xrntube"])
+        self.assertIn("/xrnhub", self.mac.funnel())
 
     def test_wifi_keeps_no_identifiers(self):
         found = self.mac.wifi()
@@ -296,15 +296,15 @@ class Logs(Base):
         self.assertIsNone(logscan.parse_login("Accepted publickey for me from 192.0.2.1 port 3 ssh2", "calendar"))
 
     def test_only_new_lines_come_back(self):
-        path = self.phone.log("xrnloops-sync", "one", "two")
+        path = self.phone.log("xrnloop-sync", "one", "two")
         follow = logscan.Follower(os.path.dirname(path))
         self.assertEqual(follow.read(), ["one", "two"])
         self.assertEqual(follow.read(), [])
-        self.phone.log("xrnloops-sync", "three")
+        self.phone.log("xrnloop-sync", "three")
         self.assertEqual(follow.read(), ["three"])
 
     def test_a_half_written_line_waits(self):
-        path = self.phone.log("xrnloops-sync", "one")
+        path = self.phone.log("xrnloop-sync", "one")
         follow = logscan.Follower(os.path.dirname(path))
         with open(path, "a") as f:
             f.write("par")
@@ -314,25 +314,25 @@ class Logs(Base):
         self.assertEqual(follow.read(), ["partial"])
 
     def test_a_rotation_loses_nothing(self):
-        path = self.phone.log("xrnloops-sync", "one")
+        path = self.phone.log("xrnloop-sync", "one")
         follow = logscan.Follower(os.path.dirname(path))
         follow.read()
-        self.phone.log("xrnloops-sync", "two")
+        self.phone.log("xrnloop-sync", "two")
         os.rename(path, os.path.join(os.path.dirname(path), "@400000006.s"))
-        self.phone.log("xrnloops-sync", "three")
+        self.phone.log("xrnloop-sync", "three")
         self.assertEqual(follow.read(), ["two", "three"])
 
     def test_a_restart_carries_on_from_the_same_place(self):
-        path = self.phone.log("xrnloops-sync", "one")
+        path = self.phone.log("xrnloop-sync", "one")
         first = logscan.Follower(os.path.dirname(path))
         first.read()
-        self.phone.log("xrnloops-sync", "two")
+        self.phone.log("xrnloop-sync", "two")
         again = logscan.Follower(os.path.dirname(path), first.inode, first.offset)
         self.assertEqual(again.read(), ["two"])
 
     def test_the_first_read_starts_with_the_rotated_files(self):
-        self.phone.log("xrnloops-sync", "old", name="@400000001.s")
-        path = self.phone.log("xrnloops-sync", "new")
+        self.phone.log("xrnloop-sync", "old", name="@400000001.s")
+        path = self.phone.log("xrnloop-sync", "new")
         self.assertEqual(logscan.Follower(os.path.dirname(path)).read(), ["old", "new"])
 
 
@@ -387,7 +387,7 @@ class Sampling(Base):
 
     def test_requests_are_counted_once_each_across_restarts(self):
         when = self.ago(seconds=20)
-        self.phone.log("xrnloops-sync",
+        self.phone.log("xrnloop-sync",
                        f'{stamp_of(when)} 203.0.113.9 "GET /api/changes?since=1 HTTP/1.1" 200 -',
                        f'{stamp_of(when)} 203.0.113.9 "POST /api/changes HTTP/1.1" 200 -',
                        f'{stamp_of(when)} 198.51.100.7 "GET /admin.php HTTP/1.1" 404 -',
@@ -396,16 +396,16 @@ class Sampling(Base):
         again = Watcher(self.mac, self.store, self.inventory, clock=lambda: self.clock[0])
         self.clock[0] += 60
         again.minute_tick(self.clock[0])
-        total = self.store.totals(3600, self.clock[0])["xrnloops"]
+        total = self.store.totals(3600, self.clock[0])["xrnloop"]
         self.assertEqual((total["reqs"], total["writes"], total["refused"]), (4, 1, 1))
 
     def test_the_monitors_own_health_check_is_not_traffic(self):
         when = self.ago(seconds=20)
-        self.phone.log("xrnloops-sync",
+        self.phone.log("xrnloop-sync",
                        f'{stamp_of(when)} 127.0.0.1 "GET /health HTTP/1.1" 200 -',
                        f'{stamp_of(when)} 203.0.113.9 "GET /health HTTP/1.1" 200 -')
         self.watcher.minute_tick(self.clock[0])
-        total = self.store.totals(3600, self.clock[0])["xrnloops"]
+        total = self.store.totals(3600, self.clock[0])["xrnloop"]
         self.assertEqual(total["reqs"], 1)  # the one through the public address still counts
 
     def test_health_requests_to_the_hub_count_as_xrnfits_traffic(self):
@@ -426,8 +426,34 @@ class Sampling(Base):
         paths = {(p["service"], p["path"]) for p in self.store.top_paths("2000-01-01")}
         self.assertIn(("xrnfit", "/api/health"), paths)
 
+    def test_xrnfits_update_downloads_count_as_its_traffic(self):
+        # The hub keeps xrnfit's releases since 2026-12-02; a 3.5 MB download was the hub's traffic.
+        when = self.ago(seconds=20)
+        self.phone.log("xrnhub",
+                       f'{stamp_of(when)} 203.0.113.9 "GET /api/xrnfit/update HTTP/1.1" 200 -',
+                       f'{stamp_of(when)} 203.0.113.9 "GET /xrnhub/api/xrnfit/update/xrnfit-1.3.0.apk HTTP/1.1" 200 -',
+                       f'{stamp_of(when)} 203.0.113.9 "GET /api/keyboard/update HTTP/1.1" 200 -')
+        self.watcher.minute_tick(self.clock[0])
+        totals = self.store.totals(3600, self.clock[0])
+        self.assertEqual((totals["xrnfit"]["reqs"], totals["xrnhub"]["reqs"]), (2, 1))
+
+    def test_the_auto_ticks_reads_from_the_phone_itself_are_the_hubs_not_xrnfits(self):
+        # xrnloop-sync asks the hub for the day's weighing every 2 minutes from the same phone
+        # (127.0.0.1): 579 requests on 26 Nov, some 30 % of what xrnfit's page counted as its own.
+        when = self.ago(seconds=20)
+        self.phone.log("xrnhub",
+                       f'{stamp_of(when)} 127.0.0.1 "GET /api/v1/health/weight?from=2026-03-10 HTTP/1.1" 200 -',
+                       f'{stamp_of(when)} 127.0.0.1 "GET /api/v1/calendar HTTP/1.1" 200 -',
+                       f'{stamp_of(when)} 203.0.113.9 "GET /xrnhub/api/v1/health/weight HTTP/1.1" 200 -',
+                       f'{stamp_of(when)} 203.0.113.9 "POST /xrnhub/api/health HTTP/1.1" 200 -')
+        self.watcher.minute_tick(self.clock[0])
+        totals = self.store.totals(3600, self.clock[0])
+        self.assertEqual((totals["xrnfit"]["reqs"], totals["xrnhub"]["reqs"]), (2, 2))
+        lines = self.watcher.log_lines("xrnfit", "info", "", 50)
+        self.assertNotIn("127.0.0.1", " ".join(l["text"] for l in lines))
+
     def test_loopback_callers_are_not_clients(self):
-        self.phone.log("xrnloops-sync", f'{stamp_of(self.ago(seconds=20))} 127.0.0.1 "GET /health HTTP/1.1" 200 -')
+        self.phone.log("xrnloop-sync", f'{stamp_of(self.ago(seconds=20))} 127.0.0.1 "GET /health HTTP/1.1" 200 -')
         self.watcher.minute_tick(self.clock[0])
         self.assertEqual(self.store.top_clients("2000-01-01"), [])
 
@@ -458,7 +484,7 @@ class Sampling(Base):
     def test_a_scanner_cannot_fill_the_database(self):
         watcher = self.watcher
         lines = [f'{stamp_of(self.ago(seconds=20))} 203.0.113.9 "GET /p{i} HTTP/1.1" 404 -' for i in range(30)]
-        self.phone.log("xrnloops-sync", *lines)
+        self.phone.log("xrnloop-sync", *lines)
         import hublib.watcher as module
         keep, module.MAX_NAMES_A_DAY = module.MAX_NAMES_A_DAY, 5
         self.addCleanup(setattr, module, "MAX_NAMES_A_DAY", keep)
@@ -484,7 +510,7 @@ class Sampling(Base):
                        f"{stamp} [INFO] PROPFIND response status for '/' in 0.004 seconds: 207 "
                        f"'] [WARNING] Failed login attempt from 198.51.100.67: 'admin''")
         self.phone.log("xrnhub", f"{stamp} 127.0.0.1 code 400, message Bad request syntax ('{forged}')")
-        self.phone.log("xrnloops-sync", f"{stamp} {forged}")
+        self.phone.log("xrnloop-sync", f"{stamp} {forged}")
         # A user name is the caller's to choose, spaces and all.
         self.phone.log("sshd", f"{stamp} Invalid user {forged} from 203.0.113.7 port 5")
         self.watcher.minute_tick(self.clock[0])
@@ -511,7 +537,7 @@ class Sampling(Base):
         self.assertEqual(rows[1]["at"], at)
 
     def test_the_feed_carries_no_query_and_only_recent_requests(self):
-        self.phone.log("xrnloops-sync",
+        self.phone.log("xrnloop-sync",
                        f'{stamp_of(self.ago(hours=2))} 203.0.113.9 "GET /old HTTP/1.1" 200 -',
                        f'{stamp_of(self.ago(seconds=5))} 203.0.113.9 "GET /new?key=hunter2 HTTP/1.1" 200 -')
         self.watcher.sample(self.clock[0])
@@ -536,6 +562,21 @@ class Sampling(Base):
         count = len(self.watcher.ring)
         self.watcher.step()
         self.assertLessEqual(len(self.watcher.ring), count + 1)  # at most the minute's own sample
+
+    def test_a_page_asking_slowly_or_a_status_check_keeps_it_slow(self):
+        # A Server page left open on an unfocused window, the bar widget and the phone's background
+        # check each kept the phone sampling every 3 s: 22,812 polls in a day, its CPU at 3.5 %.
+        self.watcher.step()
+        for live, lean in ((False, False), (True, True)):
+            doc = self.watcher.now_doc(0, live=live, lean=lean)
+            self.assertIn("problems", doc)
+            count = len(self.watcher.ring)
+            self.clock[0] += 3
+            self.watcher.step()
+            self.assertEqual(len(self.watcher.ring), count, (live, lean))
+        lean = self.watcher.now_doc(0, lean=True)
+        self.assertEqual((lean["samples"], lean["feed"]), ([], None))
+        self.assertTrue(lean["services"])
 
     def test_every_wall_clock_minute_gets_one_sample(self):
         self.clock[0] = NOW // 60 * 60 + 59
@@ -588,12 +629,12 @@ class Problems(Base):
 
     def test_a_service_that_stops_answering_is_down_after_a_while_and_comes_back(self):
         self.run_minutes()
-        self.phone.commands["answers:xrnloops"] = False
+        self.phone.commands["answers:xrnloop"] = False
         self.run_minutes()
         self.assertEqual(self.open_kinds(), [])  # one bad minute could be a restart
         self.run_minutes(2)
-        self.assertEqual(self.open_kinds(), [("down", "xrnloops")])
-        self.phone.commands["answers:xrnloops"] = True
+        self.assertEqual(self.open_kinds(), [("down", "xrnloop")])
+        self.phone.commands["answers:xrnloop"] = True
         self.run_minutes()
         self.assertEqual(self.open_kinds(), [])
         incident = self.store.incidents()[0]
@@ -624,28 +665,28 @@ class Problems(Base):
     def test_the_phone_as_it_runs_is_supervised(self):
         seen = self.mac.supervision()
         self.assertEqual(seen["runsvdir"], [9000])
-        self.assertEqual(seen["runsv"]["xrninsta"], [9000])
+        self.assertEqual(seen["runsv"]["xrnins"], [9000])
         self.run_minutes()
         self.assertEqual(self.open_kinds(), [])
 
     def test_the_outage_of_2026_11_15(self):
-        # Android's process trim killed runsvdir and xrnloops' runsv. The old xrnloops kept its port
+        # Android's process trim killed runsvdir and xrnloop's runsv. The old xrnloop kept its port
         # and took connections but never answered; runit had nothing left to restart it with.
-        loops = self.runsv_of("xrnloops")
+        loops = self.runsv_of("xrnloop")
         shutil.rmtree(os.path.join(self.phone.proc, "9000"))
         shutil.rmtree(os.path.join(self.phone.proc, str(loops)))
-        self.phone.program(machine.BY_NAME["xrnloops"], 102, parent=1)
+        self.phone.program(machine.BY_NAME["xrnloop"], 102, parent=1)
         for i, service in enumerate(machine.SERVICES):
-            if service.name != "xrnloops":
+            if service.name != "xrnloop":
                 self.phone.process(9001 + i, parent=1, name="runsv", argv=["runsv", service.runit])
-        self.phone.commands["answers:xrnloops"] = False
+        self.phone.commands["answers:xrnloop"] = False
         self.run_minutes(3)  # "down" waits out a restart's worth of time; the others don't
         kinds = self.open_kinds()
         self.assertIn(("supervisor", "phone"), kinds)
-        self.assertIn(("unsupervised", "xrnloops"), kinds)
-        self.assertIn(("down", "xrnloops"), kinds)
+        self.assertIn(("unsupervised", "xrnloop"), kinds)
+        self.assertIn(("down", "xrnloop"), kinds)
         detail = {(i["kind"], i["target"]): i["detail"] for i in self.store.incidents() if i["ended"] is None}
-        self.assertEqual(detail[("unsupervised", "xrnloops")], "pid 102")
+        self.assertEqual(detail[("unsupervised", "xrnloop")], "pid 102")
         self.assertEqual(detail[("supervisor", "phone")], "")
 
     def test_a_runsv_left_from_an_earlier_runsvdir(self):
@@ -661,9 +702,9 @@ class Problems(Base):
         self.assertEqual(self.open_kinds(), [])
 
     def test_a_service_with_no_runsv(self):
-        shutil.rmtree(os.path.join(self.phone.proc, str(self.runsv_of("xrninsta"))))
+        shutil.rmtree(os.path.join(self.phone.proc, str(self.runsv_of("xrnins"))))
         self.run_minutes()
-        self.assertEqual(self.open_kinds(), [("unsupervised", "xrninsta")])
+        self.assertEqual(self.open_kinds(), [("unsupervised", "xrnins")])
 
     def test_two_runsvdirs(self):
         self.phone.process(9100, parent=1, name="runsvdir", argv=["runsvdir", "/x/var/service"])
@@ -697,6 +738,77 @@ class Problems(Base):
         self.run_minutes()
         self.assertEqual(self.open_kinds(), [("battery", "phone"), ("hot", "phone"), ("unplugged", "phone")])
 
+    def plug(self, text="floor=40\nmax_off_hours=6\n"):
+        path = os.path.join(self.root, "smart-plug")
+        with open(path, "w") as f:
+            f.write(text)
+        self.watcher.plug_path = path
+
+    def unplugged(self, percent):
+        self.phone.commands["termux-battery-status"] = (0, json.dumps({**BATTERY, "percentage": percent,
+                                                                         "plugged": "UNPLUGGED", "status": "DISCHARGING"}))
+
+    def test_with_a_smart_plug_off_its_charger_by_schedule_is_fine_for_a_while(self):
+        # The plan: a plug charges the phone from 45 to 80 %. "Unplugged" at any level would be a
+        # critical alert every time the plug turned off.
+        self.plug()
+        self.unplugged(72)
+        self.run_minutes(3)
+        self.assertEqual(self.open_kinds(), [])
+        self.clock[0] += 5 * 3600
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [], "five hours off is still the schedule")
+        self.clock[0] += 3600
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unplugged", "phone")], "six hours: the plug didn't come back on")
+        self.phone.commands["termux-battery-status"] = (0, json.dumps(BATTERY))
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+
+    def test_with_a_smart_plug_below_its_floor_it_is_said_at_once(self):
+        self.plug()
+        self.unplugged(39)
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unplugged", "phone")])
+
+    def test_the_plugs_floor_and_time_can_be_set_and_survive_a_restart(self):
+        self.plug("floor=50\nmax_off_hours=2\n")
+        self.unplugged(55)
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+        again = Watcher(self.mac, self.store, self.inventory, clock=lambda: self.clock[0])
+        again.plug_path = self.watcher.plug_path
+        self.watcher = again
+        self.clock[0] += 2 * 3600
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unplugged", "phone")], "the time off was counted from before the restart")
+
+    def test_without_a_plug_file_unplugged_is_said_at_any_level(self):
+        self.watcher.plug_path = os.path.join(self.root, "no-such-file")
+        self.unplugged(95)
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unplugged", "phone")])
+
+    def test_a_service_whose_funnel_path_went_is_a_problem(self):
+        # A lost /xrnmark (a re-login, a `funnel reset`) showed every service up while the phones
+        # and the extensions couldn't reach it; the Security page only listed the paths.
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+        self.phone.commands["tailscale"] = (0, "".join(line + "\n" for line in FUNNEL.splitlines() if "/xrnmark " not in line))
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("funnel", "xrnmark")])
+        self.assertEqual(next(i["detail"] for i in self.store.incidents() if i["kind"] == "funnel"), "/xrnmark")
+        self.phone.commands["tailscale"] = (1, "")  # status unreadable: neither opens nor closes
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("funnel", "xrnmark")])
+        self.phone.commands["tailscale"] = (0, FUNNEL)
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+
     def test_losing_a_reading_does_not_close_a_problem(self):
         self.phone.commands["termux-battery-status"] = (0, json.dumps({**BATTERY, "plugged": "UNPLUGGED"}))
         self.run_minutes()
@@ -705,14 +817,41 @@ class Problems(Base):
         self.run_minutes()
         self.assertEqual(self.open_kinds(), [("unplugged", "phone")])
 
+    def backed_up(self, relative, days_ago, copy=True):
+        """A database under the made-up home, with its copy made [days_ago] (or none)."""
+        path = os.path.join(self.phone.home, *relative.split("/"))
+        self.phone.put(path, "x")
+        if copy:
+            copied = path[:-7] + ".backup.sqlite" if path.endswith(".sqlite") else path[:-3] + ".backup.db"
+            self.phone.put(copied, "x")
+            at = self.clock[0] - days_ago * 86400
+            os.utime(copied, (at, at))
+
     def test_a_stale_backup_is_a_problem(self):
-        folder = os.path.join(self.phone.home, "xrnhub", "data", "users", USER)
-        self.phone.put(os.path.join(folder, "hub.backup.sqlite"), "x")
-        old = self.clock[0] - 4 * 86400
-        os.utime(os.path.join(folder, "hub.backup.sqlite"), (old, old))
+        self.backed_up(f"xrnhub/data/users/{USER}/hub.sqlite", 4)
         self.watcher.sweep(self.clock[0])
         self.run_minutes()
-        self.assertEqual(self.open_kinds(), [("backup", "laptop")])
+        self.assertEqual(self.open_kinds(), [("backup", "xrnhub")])
+
+    def test_one_database_whose_backup_stopped_is_a_problem_while_the_others_carry_on(self):
+        # Going by the newest copy of all, xrnloop's stopping stayed green behind the hub's.
+        self.backed_up(f"xrnhub/data/users/{USER}/hub.sqlite", 0.2)
+        self.backed_up(f"xrnloop-sync/data/users/{USER}/loop.sqlite", 5)
+        self.backed_up("xrnmoni/data/xrnmoni.db", 0.2)
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("backup", "xrnloop")])
+        self.assertEqual(next(i["detail"] for i in self.store.incidents() if i["kind"] == "backup"), "5 days ago")
+
+    def test_a_database_the_backup_never_copied_is_a_problem_once_it_copies_others(self):
+        self.backed_up("xrnmoni/data/xrnmoni.db", 0, copy=False)
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [], "no copy anywhere says nothing about the laptop")
+        self.backed_up(f"xrnhub/data/users/{USER}/hub.sqlite", 0.2)
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("backup", "xrnmoni")])
 
     def test_a_restart_and_a_reboot_are_noted(self):
         self.mac.system = lambda: {"uptime": 1000 + self.clock[0] - NOW, "load": [0, 0, 0], "procs": 1}
@@ -738,18 +877,18 @@ class Problems(Base):
         self.assertEqual(self.phone.ran, [])
 
     def test_a_restart_goes_to_runit(self):
-        worked, _ = self.watcher.restart("xrnloops")
+        worked, _ = self.watcher.restart("xrnloop")
         self.assertTrue(worked)
         self.assertEqual(self.phone.ran[-1][:2], ["sv", "restart"])
-        self.assertTrue(self.phone.ran[-1][2].endswith("xrnloops-sync"))
+        self.assertTrue(self.phone.ran[-1][2].endswith("xrnloop-sync"))
         self.assertEqual(self.store.incidents()[0]["kind"], "restarted")
 
     def test_restarts_cannot_be_hammered(self):
-        self.watcher.restart("xrnloops")
+        self.watcher.restart("xrnloop")
         with self.assertRaises(TooSoon):
-            self.watcher.restart("xrnloops")
+            self.watcher.restart("xrnloop")
         self.clock[0] += 61
-        self.watcher.restart("xrnloops")
+        self.watcher.restart("xrnloop")
 
 
 class Keeping(Base):
@@ -884,8 +1023,8 @@ class Holdings(Base):
 
     def test_records_are_counted_per_app(self):
         apps = self.by_name(self.inventory.sweep(NOW))
-        found = {name: apps[name]["records"] for name in ("calendar", "xrnloops", "xrnrule", "xrnhome", "xrntube", "xrnwal")}
-        self.assertEqual(found, {"calendar": 2, "xrnloops": 2, "xrnrule": 2, "xrnhome": 1, "xrntube": 3, "xrnwal": 1})
+        found = {name: apps[name]["records"] for name in ("calendar", "xrnloop", "xrnrule", "xrnhome", "xrntube", "xrnwal")}
+        self.assertEqual(found, {"calendar": 2, "xrnloop": 2, "xrnrule": 2, "xrnhome": 1, "xrntube": 3, "xrnwal": 1})
 
     def test_xrnimg_counts_its_items_but_not_its_trash_and_when_each_came_in(self):
         folder = os.path.join(self.phone.home, "xrnimg-sync", "data", "users", USER)
@@ -902,6 +1041,60 @@ class Holdings(Base):
         self.assertEqual((app["records"], app["unit"]), (2, "items"))
         self.assertGreater(app["bytes"], 0)
         self.assertEqual(doc["fed"]["apps"]["xrnimg"][-1], 2)
+
+    def test_xrncards_counts_the_answers_of_each_day_and_reads_no_card(self):
+        folder = os.path.join(self.phone.home, "xrncards-sync", "data", "users", USER)
+        os.makedirs(folder)
+        today = datetime.fromtimestamp(NOW).date()
+        with sqlite3.connect(os.path.join(folder, "cards.sqlite")) as db:
+            db.execute("CREATE TABLE days(day TEXT PRIMARY KEY, answered INTEGER)")
+            db.executemany("INSERT INTO days VALUES(?, ?)", [(today.isoformat(), 30), ("2026-01-02", 12)])
+        db.close()
+        doc = self.inventory.sweep(NOW)
+        app = self.by_name(doc)["xrncards"]
+        self.assertEqual((app["records"], app["unit"]), (42, "answers"))
+        self.assertEqual(doc["fed"]["apps"]["xrncards"][-1], 30)
+        self.phone.put(os.path.join(folder, "cards.sqlite"), "not a database")
+        self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrncards"]["records"], 0)
+
+    def test_xrndocs_is_counted_by_its_files_and_never_opened(self):
+        folder = os.path.join(self.phone.home, "xrndocs-sync", "data", "users", USER)
+        self.phone.put(os.path.join(folder, "docs.sqlite"), "made-up ciphertext")
+        self.phone.put(os.path.join(folder, "att", "Qm9vb2tzaGVsZjEyMzQ1Ng"), "a sealed page")
+        with mock.patch("sqlite3.connect", wraps=sqlite3.connect) as opened, \
+                mock.patch("builtins.open", wraps=open) as read:
+            app = self.by_name(self.inventory.sweep(NOW))["xrndocs"]
+        self.assertFalse([c for c in opened.call_args_list + read.call_args_list if "xrndocs" in str(c)])
+        self.assertEqual((app["records"], app["unit"]), (2, "files"))
+
+    def test_xrnmail_counts_the_threads_its_devices_share(self):
+        # The settings document of xrnmail-sync: its snoozes, reminders and pins, never mail.
+        state = os.path.join(self.phone.home, "xrnmail-sync", "data", "users", USER, "state.json")
+        write_json(state, {"version": 2, "data": {"schema": 1, "settings": {}, "threads": {
+            "alex@example.com\n1790000000000000001": {"pin": NOW * 1000},
+            "alex@example.com\n1790000000000000002": {"snooze": {"until": (NOW + 3600) * 1000, "at": NOW * 1000}}}}})
+        app = self.by_name(self.inventory.sweep(NOW))["xrnmail"]
+        self.assertEqual((app["records"], app["unit"]), (2, "threads"))
+        self.assertGreater(app["bytes"], 0)
+        for broken in ("not json", "[]", '{"data": {"threads": []}}'):
+            self.phone.put(state, broken)
+            self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrnmail"]["records"], 0, broken)
+
+    def test_xrnmark_counts_the_bookmarks_its_browsers_share(self):
+        # The bookmark tree of xrnmark-sync: bookmarks count, folders and separators don't.
+        state = os.path.join(self.phone.home, "xrnmark-sync", "data", "users", USER, "bookmarks.json")
+        node = lambda kind, parent="toolbar", **more: {"kind": kind, "parent": parent, "pos": "a", "ct": 1, "pt": 1, **more}
+        write_json(state, {"version": 3, "data": {"schema": 1, "tombstones": {"gone": {"at": 1}}, "nodes": {
+            "f1": node("folder", title="Reading"),
+            "b1": node("bookmark", "f1", title="Example", url="https://example.com/"),
+            "b2": node("bookmark", "other", url="https://example.org/a"),
+            "s1": node("separator", "menu")}}})
+        app = self.by_name(self.inventory.sweep(NOW))["xrnmark"]
+        self.assertEqual((app["records"], app["unit"]), (2, "bookmarks"))
+        self.assertGreater(app["bytes"], 0)
+        for broken in ("not json", "[]", '{"data": {"nodes": []}}', '{"data": {"nodes": {"b1": "x"}}}'):
+            self.phone.put(state, broken)
+            self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrnmark"]["records"], 0, broken)
 
     def test_a_photo_library_that_cant_be_read_counts_nothing(self):
         folder = os.path.join(self.phone.home, "xrnimg-sync", "data", "users", USER)
@@ -924,6 +1117,24 @@ class Holdings(Base):
         self.assertEqual((app["records"], app["unit"]), (2, "files"))
         self.assertGreater(app["bytes"], 0)
         self.assertNotIn("xrnnote", doc["fed"]["apps"])
+
+    def test_xrnmoni_is_measured_where_it_keeps_its_data_and_never_opened(self):
+        # xrnmoni keeps one database and its own users file straight in data/, not per user under
+        # data/users/ (that name is its users *file*), and the installers it hands out in
+        # data/downloads/, which are no more anyone's data than another service's update/ folder.
+        data = os.path.join(self.phone.home, "xrnmoni", "data")
+        self.phone.put(os.path.join(data, "xrnmoni.db"), "made-up screen time" * 400)
+        self.phone.put(os.path.join(data, "users"), "alex:$2b$12$made-up-hash\n")
+        self.phone.put(os.path.join(data, "downloads", "agent-setup.exe"), "an installer" * 4000)
+        with mock.patch("sqlite3.connect", wraps=sqlite3.connect) as opened, \
+                mock.patch("builtins.open", wraps=open) as read:
+            doc = self.inventory.sweep(NOW)
+        self.assertFalse([c for c in opened.call_args_list + read.call_args_list if "xrnmoni" in str(c)])
+        app = self.by_name(doc)["xrnmoni"]
+        self.assertEqual((app["records"], app["unit"]), (2, "files"))
+        self.assertGreaterEqual(app["bytes"], len("made-up screen time" * 400))
+        self.assertLess(app["bytes"], len("an installer" * 4000))
+        self.assertGreaterEqual(app["extra"], len("an installer" * 4000))
 
     def test_xrnfits_health_counts_as_its_own_app(self):
         # The health records live in the hub's hub.sqlite, but they're xrnfit's: a row a reading,
@@ -972,7 +1183,7 @@ class Holdings(Base):
         self.assertEqual((today, yesterday), ("2026-11-06", "2026-11-05"))
         self.assertEqual(fed["apps"]["xrnrule"][-2:], [1, 1])
         self.assertEqual(fed["apps"]["xrnwal"][-1], 1)
-        self.assertEqual(sum(fed["apps"]["xrnloops"]), 2)
+        self.assertEqual(sum(fed["apps"]["xrnloop"]), 2)
 
     def test_a_stamp_no_calendar_reaches_is_counted_but_not_dated(self):
         home = self.phone.home
@@ -980,14 +1191,14 @@ class Holdings(Base):
             f.write('{"at":%d}\n' % 10**20)
         write_json(os.path.join(home, "xrnwal-sync", "data", "users", USER, "state.json"),
                    {"data": {"bills": [{"atMillis": NOW * 1000}, {"atMillis": 1e300}]}})
-        db = sqlite3.connect(os.path.join(home, "xrnloops-sync", "data", "users", USER, "loop.sqlite"))
+        db = sqlite3.connect(os.path.join(home, "xrnloop-sync", "data", "users", USER, "loop.sqlite"))
         db.execute("UPDATE entries SET mtime = ? WHERE date = '2026-11-05'", (2**62,))  # as if in nanoseconds
         db.commit()
         db.close()
         doc = self.inventory.sweep(NOW)
         apps = self.by_name(doc)
-        self.assertEqual([apps[name]["records"] for name in ("xrnrule", "xrnwal", "xrnloops")], [3, 2, 2])
-        self.assertEqual([sum(doc["fed"]["apps"][name]) for name in ("xrnrule", "xrnwal", "xrnloops")], [2, 1, 1])
+        self.assertEqual([apps[name]["records"] for name in ("xrnrule", "xrnwal", "xrnloop")], [3, 2, 2])
+        self.assertEqual([sum(doc["fed"]["apps"][name]) for name in ("xrnrule", "xrnwal", "xrnloop")], [2, 1, 1])
 
     def test_a_device_log_is_only_read_once(self):
         self.inventory.sweep(NOW)
@@ -1005,6 +1216,31 @@ class Holdings(Base):
         with open(self.rule, "a") as f:
             f.write(f'{{"at":{NOW * 1000},"overridePhrase":"let me in please"}}\n')
         self.assertNotIn("let me in", json.dumps(self.inventory.sweep(NOW)))
+
+    def test_each_database_has_its_own_backup_time(self):
+        home = self.phone.home
+        stamps = {}
+        for relative, hours in ((f"xrnloop-sync/data/users/{USER}/loop.backup.sqlite", 30),
+                                ("xrnins/data/xrnins.backup.sqlite", 5), ("xrnmoni/data/xrnmoni.backup.db", 2)):
+            path = os.path.join(home, *relative.split("/"))
+            self.phone.put(path, "x")
+            stamps[relative.split("/")[0]] = NOW - hours * 3600
+            os.utime(path, (NOW - hours * 3600,) * 2)
+        self.phone.put(os.path.join(home, "xrnins", "data", "xrnins.sqlite"), "x")
+        self.phone.put(os.path.join(home, "xrnmoni", "data", "xrnmoni.db"), "x")
+        self.phone.put(os.path.join(home, "xrnimg-sync", "data", "users", USER, "photos.sqlite"), "x")
+        self.phone.put(os.path.join(home, "xrndocs-sync", "data", "users", USER, "docs.sqlite"), "x")
+        self.phone.put(os.path.join(home, "xrncards-sync", "data", "users", USER, "cards.sqlite"), "x")
+        doc = self.inventory.sweep(NOW)
+        self.assertEqual(doc["backups"], [
+            {"name": "xrnloop", "user": USER, "at": stamps["xrnloop-sync"]},
+            {"name": "xrnins", "user": None, "at": stamps["xrnins"]},
+            {"name": "xrnimg", "user": USER, "at": None},
+            {"name": "xrnmoni", "user": None, "at": stamps["xrnmoni"]},
+            {"name": "xrndocs", "user": USER, "at": None},
+            {"name": "xrncards", "user": USER, "at": None},
+        ])
+        self.assertEqual(doc["backup"], stamps["xrnmoni"], "the newest, xrnmoni's .backup.db among them")
 
     def test_missing_apps_read_as_empty(self):
         shutil.rmtree(self.phone.home)
@@ -1034,190 +1270,24 @@ class Holdings(Base):
         self.assertGreater(doc["runway"]["days"], 0)
 
     def test_the_days_writes_are_in_the_data_page(self):
-        self.store.add_traffic({(NOW // 60 * 60, "xrnloops"): {"reqs": 5, "writes": 2}})
+        self.store.add_traffic({(NOW // 60 * 60, "xrnloop"): {"reqs": 5, "writes": 2}})
         self.watcher.minute_tick(NOW)
         self.watcher.sweep(NOW)
         daily = self.watcher.data_doc()["daily"]
-        self.assertEqual(daily["writes"]["xrnloops"][-1], 2)
-
-
-class Renamed(Base):
-    """xrnwal was xrnwallet until 2026-11-21. Its own deploy moves its folder, runit service and log
-    to the new name, and can land before the hub's or after it. Until it does, the hub reads them
-    under the old name; once the new one is there, that wins."""
-
-    def setUp(self):
-        super().setUp()
-        self.mac.system = lambda: {"uptime": 1000 + self.clock[0] - NOW, "load": [0, 0, 0], "procs": 1}
-        self.wal = machine.BY_NAME["xrnwal"]
-        at = machine.SERVICES.index(self.wal)
-        # The phone before xrnwal's deploy: its service, program, data and log all under the old name.
-        shutil.rmtree(os.path.join(self.phone.prefix, "var", "service", "xrnwal-sync"))
-        self.phone.service("xrnwallet-sync", 100 + at, since=NOW - 86400)
-        self.phone.process(9001 + at, parent=9000, name="runsv", argv=["runsv", "xrnwallet-sync"])
-        self.old_home = os.path.join(self.phone.home, "xrnwallet-sync")
-        self.phone.process(100 + at, parent=9001 + at, argv=["python", f"{self.old_home}/xrnwallet-sync.py", "--port", "5237"])
-        write_json(os.path.join(self.old_home, "data", "users", USER, "state.json"),
-                   {"data": {"bills": [{"id": 1, "atMillis": NOW * 1000}]}})
-
-    def run_minutes(self, count=1):
-        for _ in range(count):
-            self.clock[0] += 60
-            self.watcher.minute_tick(self.clock[0])
-
-    def open_kinds(self):
-        return sorted((i["kind"], i["target"]) for i in self.store.incidents() if i["ended"] is None)
-
-    def test_the_wallet_is_read_from_the_old_folder_until_the_new_one_is_there(self):
-        src = self.source(USER)
-        self.assertEqual([b["id"] for b in src.wallet()["bills"]], [1])
-        write_json(os.path.join(self.phone.home, "xrnwal-sync", "data", "users", USER, "state.json"),
-                   {"data": {"bills": [{"id": 1}, {"id": 2}]}})
-        self.assertEqual([b["id"] for b in src.wallet()["bills"]], [1, 2])  # no restart needed
-
-    def test_its_records_are_counted_in_the_old_folder(self):
-        apps = {a["name"]: a for a in self.inventory.sweep(NOW)["apps"]}
-        self.assertEqual(apps["xrnwal"]["records"], 1)
-        self.assertGreater(apps["xrnwal"]["bytes"], 0)
-
-    def test_its_service_is_watched_under_the_old_name_and_restarts_there(self):
-        self.assertEqual(self.mac.service(self.wal)["state"], "run")
-        self.run_minutes()
-        self.assertEqual(self.open_kinds(), [])
-        self.watcher.restart("xrnwal")
-        self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", "xrnwallet-sync"))
-
-    def test_a_copy_left_running_under_the_old_name_is_still_caught(self):
-        self.phone.process(555, parent=1, argv=["python", f"{self.old_home}/xrnwallet-sync.py", "--port", "5237"])
-        self.run_minutes()
-        self.assertEqual(self.open_kinds(), [("unsupervised", "xrnwal")])
-        self.assertEqual(self.store.incidents()[0]["detail"], "pid 555")
-
-    def test_once_its_deploy_has_moved_it_the_new_names_win(self):
-        self.phone.service("xrnwal-sync", 600, since=NOW)
-        self.phone.log("xrnwal-sync", "")
-        self.assertEqual(self.mac.service(self.wal)["pid"], 600)
-        self.assertEqual(self.mac.log_dir(self.wal), os.path.join(self.phone.prefix, "var", "log", "sv", "xrnwal-sync"))
-        self.watcher.restart("xrnwal")
-        self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", "xrnwal-sync"))
-
-    def test_its_log_is_read_from_the_old_folder_and_then_from_the_new(self):
-        self.phone.log("xrnwallet-sync", f'{stamp_of(self.ago(seconds=20))} 203.0.113.9 "GET /state HTTP/1.1" 200 -')
-        self.watcher.minute_tick(self.clock[0])
-        self.phone.log("xrnwal-sync", f'{stamp_of(self.ago(seconds=-30))} 203.0.113.9 "PUT /state HTTP/1.1" 200 -')
-        self.run_minutes()
-        total = self.store.totals(3600, self.clock[0])["xrnwal"]
-        self.assertEqual((total["reqs"], total["writes"]), (2, 1))
-
-    def test_its_history_under_the_old_name_goes_on_under_the_new(self):
-        folder = os.path.join(self.root, "before")
-        os.makedirs(folder)
-        db = sqlite3.connect(os.path.join(folder, "monitor.sqlite"))
-        db.executescript(metrics.SCHEMA)
-        db.executemany("INSERT INTO service(span, at, name, up) VALUES(60, ?, ?, ?)",
-                       [(NOW - 120, "xrnwallet", 1), (NOW - 60, "xrnwallet", 1), (NOW - 60, "xrnwal", 0)])
-        db.execute("INSERT INTO traffic(span, at, name, reqs) VALUES(60, ?, 'xrnwallet', 5)", (NOW - 120,))
-        db.execute("INSERT INTO incidents(kind, target, started) VALUES('down', 'xrnwallet', ?)", (NOW - 300,))
-        db.execute("INSERT INTO log_state VALUES('xrnwallet', 42, 1000)")
-        db.commit()
-        db.close()
-        store = metrics.Store(folder)
-        self.addCleanup(store.db.close)
-        self.assertEqual(store.rows("SELECT at, name, up FROM service ORDER BY at"),
-                         [(NOW - 120, "xrnwal", 1), (NOW - 60, "xrnwal", 0)])  # a row under the new name stays
-        self.assertEqual(store.rows("SELECT name, reqs FROM traffic"), [("xrnwal", 5)])
-        self.assertEqual(list(store.open_incidents()), [("down", "xrnwal")])
-        self.assertEqual(store.log_position("xrnwal"), (42, 1000))  # its log goes on from the same line
-
-
-class RenamedNoteAndImg(Base):
-    """xrnnote was xrnnotes and xrnimg was xrnphotos until 2026-11-21. As with xrnwal, each one's
-    deploy moves its folder, runit service and log, before the hub's or after it."""
-
-    OLD = {"xrnnote": "xrnnotes-sync", "xrnimg": "xrnphotos-sync"}
-
-    def setUp(self):
-        super().setUp()
-        self.mac.system = lambda: {"uptime": 1000 + self.clock[0] - NOW, "load": [0, 0, 0], "procs": 1}
-        # The phone before their deploys: each one's service, program and data under its old name.
-        self.old_home = {}
-        for name, old in self.OLD.items():
-            service = machine.BY_NAME[name]
-            at = machine.SERVICES.index(service)
-            shutil.rmtree(os.path.join(self.phone.prefix, "var", "service", service.runit))
-            self.phone.service(old, 100 + at, since=NOW - 86400)
-            self.phone.process(9001 + at, parent=9000, name="runsv", argv=["runsv", old])
-            self.old_home[name] = os.path.join(self.phone.home, old)
-            self.phone.process(100 + at, parent=9001 + at,
-                               argv=["python", f"{self.old_home[name]}/{old}.py", "--port", str(service.port)])
-        notes = os.path.join(self.old_home["xrnnote"], "data", "users", USER)
-        self.phone.put(os.path.join(notes, "notes.sqlite"), "\x01" + "made-up ciphertext" * 10)
-        library = os.path.join(self.old_home["xrnimg"], "data", "users", USER)
-        os.makedirs(library)
-        with sqlite3.connect(os.path.join(library, "photos.sqlite")) as db:
-            db.execute("CREATE TABLE items(id TEXT, created INTEGER, trashed_at INTEGER)")
-            db.executemany("INSERT INTO items VALUES(?, ?, NULL)", [("a", NOW * 1000), ("b", NOW * 1000)])
-        db.close()
-
-    def open_kinds(self):
-        return sorted((i["kind"], i["target"]) for i in self.store.incidents() if i["ended"] is None)
-
-    def test_their_records_are_counted_in_the_old_folders_until_the_new_ones_are_there(self):
-        doc = self.inventory.sweep(NOW)
-        apps = {a["name"]: a for a in doc["apps"]}
-        self.assertEqual((apps["xrnnote"]["records"], apps["xrnnote"]["unit"]), (1, "files"))
-        self.assertEqual((apps["xrnimg"]["records"], apps["xrnimg"]["unit"]), (2, "items"))
-        self.assertEqual(doc["fed"]["apps"]["xrnimg"][-1], 2)
-        # Once a deploy has moved the library, the new folder is read, with no restart.
-        os.rename(self.old_home["xrnimg"], os.path.join(self.phone.home, "xrnimg-sync"))
-        self.assertEqual({a["name"]: a for a in self.inventory.sweep(NOW)["apps"]}["xrnimg"]["records"], 2)
-
-    def test_notes_last_sync_is_read_from_the_old_folder(self):
-        self.assertEqual(self.source(USER).path("xrnnote", "notes.sqlite"),
-                         os.path.join(self.old_home["xrnnote"], "data", "users", USER, "notes.sqlite"))
-
-    def test_their_services_are_watched_under_the_old_names_and_restart_there(self):
-        self.clock[0] += 60
-        self.watcher.minute_tick(self.clock[0])
-        self.assertEqual(self.open_kinds(), [])
-        for name, old in self.OLD.items():
-            self.assertEqual(self.mac.service(machine.BY_NAME[name])["state"], "run", name)
-            self.watcher.restart(name)
-            self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", old))
-
-    def test_a_copy_left_running_under_an_old_name_is_still_caught(self):
-        self.phone.process(555, parent=1, argv=["python", f"{self.old_home['xrnimg']}/xrnphotos-sync.py", "--port", "5242"])
-        self.clock[0] += 60
-        self.watcher.minute_tick(self.clock[0])
-        self.assertEqual(self.open_kinds(), [("unsupervised", "xrnimg")])
-
-    def test_their_history_under_the_old_names_goes_on_under_the_new(self):
-        folder = os.path.join(self.root, "before")
-        os.makedirs(folder)
-        db = sqlite3.connect(os.path.join(folder, "monitor.sqlite"))
-        db.executescript(metrics.SCHEMA)
-        db.executemany("INSERT INTO service(span, at, name, up) VALUES(60, ?, ?, 1)",
-                       [(NOW - 120, "xrnnotes"), (NOW - 120, "xrnphotos")])
-        db.execute("INSERT INTO data_days(day, app, bytes, records) VALUES('2026-11-20', 'xrnphotos', 10, 3)")
-        db.commit()
-        db.close()
-        store = metrics.Store(folder)
-        self.addCleanup(store.db.close)
-        self.assertEqual(sorted(store.rows("SELECT name FROM service")), [("xrnimg",), ("xrnnote",)])
-        self.assertEqual(store.rows("SELECT app, records FROM data_days"), [("xrnimg", 3)])
+        self.assertEqual(daily["writes"]["xrnloop"][-1], 2)
 
 
 class LogSearch(Base):
     def setUp(self):
         super().setUp()
         at = datetime(2026, 11, 6, 1, 0, 0)
-        self.phone.log("xrnloops-sync", f'{stamp_of(at)} 203.0.113.9 "GET /a?key=hunter2 HTTP/1.1" 200 -')
+        self.phone.log("xrnloop-sync", f'{stamp_of(at)} 203.0.113.9 "GET /a?key=hunter2 HTTP/1.1" 200 -')
         self.phone.log("xrnhub", f'{stamp_of(at + timedelta(seconds=5))} 203.0.113.9 "GET /boom HTTP/1.1" 500 -')
         self.phone.log("sshd", f"{stamp_of(at + timedelta(seconds=9))} [WARNING] odd thing")
 
     def test_newest_first_across_every_service(self):
         found = self.watcher.log_lines("", "info", "", 10)
-        self.assertEqual([r["service"] for r in found], ["ssh", "xrnhub", "xrnloops"])
+        self.assertEqual([r["service"] for r in found], ["ssh", "xrnhub", "xrnloop"])
 
     def test_one_service(self):
         self.assertEqual(len(self.watcher.log_lines("xrnhub", "info", "", 10)), 1)
@@ -1265,7 +1335,7 @@ class LogCounts(Base):
         return {level: sum(values) for level, values in levels.items()}
 
     def test_lines_count_by_level_and_routine_requests_are_left_to_traffic(self):
-        self.write("xrnloops-sync",
+        self.write("xrnloop-sync",
                    '203.0.113.9 "GET /api/changes?since=1 HTTP/1.1" 200 -',
                    '203.0.113.9 "GET /api/changes HTTP/1.1" 304 -',
                    '198.51.100.7 "GET /admin.php HTTP/1.1" 404 -',
@@ -1274,19 +1344,19 @@ class LogCounts(Base):
                    "[WARNING] slow query")
         self.watcher.minute_tick(self.clock[0])
         self.assertEqual(self.totals(), {"info": 1, "warn": 2, "error": 1})
-        self.assertEqual(self.store.totals(3600, self.clock[0])["xrnloops"]["reqs"], 4)
+        self.assertEqual(self.store.totals(3600, self.clock[0])["xrnloop"]["reqs"], 4)
 
     def test_a_message_logged_again_is_one_row_with_its_count_and_latest_line(self):
-        self.write("xrnloops-sync", "warning: slow query took 1.2s", seconds=40)
-        self.write("xrnloops-sync", "warning: slow query took 3.4s", "warning: slow query took 0.9s")
+        self.write("xrnloop-sync", "warning: slow query took 1.2s", seconds=40)
+        self.write("xrnloop-sync", "warning: slow query took 3.4s", "warning: slow query took 0.9s")
         self.watcher.minute_tick(self.clock[0])
         groups = self.store.log_groups(self.clock[0] - 3600)
         self.assertEqual(len(groups), 1)
-        self.assertEqual((groups[0]["count"], groups[0]["level"], groups[0]["service"]), (3, "warn", "xrnloops"))
+        self.assertEqual((groups[0]["count"], groups[0]["level"], groups[0]["service"]), (3, "warn", "xrnloop"))
         self.assertEqual(groups[0]["text"], "warning: slow query took 0.9s")
         # The newest lines still come back one by one, and only that message's when asked.
-        self.write("xrnloops-sync", "error: something else")
-        lines = self.watcher.log_lines("xrnloops", "info", "", 10, said=groups[0]["sig"])
+        self.write("xrnloop-sync", "error: something else")
+        lines = self.watcher.log_lines("xrnloop", "info", "", 10, said=groups[0]["sig"])
         self.assertEqual(len(lines), 3)
 
     def test_errors_come_before_warnings_however_many_there_are(self):
@@ -1302,7 +1372,7 @@ class LogCounts(Base):
         self.assertEqual(self.totals("xrnfit"), {"info": 0, "warn": 1, "error": 0})
 
     def test_a_scanner_cannot_fill_the_messages(self):
-        self.write("xrnloops-sync", *[f'198.51.100.7 "GET /probe-{chr(97 + i % 26)}{i // 26} HTTP/1.1" 404 -'
+        self.write("xrnloop-sync", *[f'198.51.100.7 "GET /probe-{chr(97 + i % 26)}{i // 26} HTTP/1.1" 404 -'
                                       for i in range(MAX_MESSAGES_A_DAY + 30)])
         self.watcher.minute_tick(self.clock[0])
         groups = self.store.log_groups(self.clock[0] - 3600, limit=10000)
@@ -1311,40 +1381,40 @@ class LogCounts(Base):
         self.assertEqual(other["count"], 30)
 
     def test_routine_requests_can_be_left_out_of_the_lines(self):
-        self.write("xrnloops-sync", '203.0.113.9 "GET /api/changes HTTP/1.1" 200 -', "sync from phone: 4 changes",
+        self.write("xrnloop-sync", '203.0.113.9 "GET /api/changes HTTP/1.1" 200 -', "sync from phone: 4 changes",
                    '203.0.113.9 "GET /nope HTTP/1.1" 404 -')
-        texts = {r["text"] for r in self.watcher.log_lines("xrnloops", "info", "", 10, routine=False)}
+        texts = {r["text"] for r in self.watcher.log_lines("xrnloop", "info", "", 10, routine=False)}
         self.assertEqual(texts, {'203.0.113.9 "GET /nope HTTP/1.1" 404 -', "sync from phone: 4 changes"})
-        self.assertEqual(len(self.watcher.log_lines("xrnloops", "info", "", 10)), 3)
+        self.assertEqual(len(self.watcher.log_lines("xrnloop", "info", "", 10)), 3)
 
     def test_lines_read_before_counting_began_are_counted_once(self):
         # A monitor from before this read the log and saved how far it got, without counting.
-        self.write("xrnloops-sync", "[WARNING] before", '203.0.113.9 "GET /a HTTP/1.1" 200 -', seconds=90)
-        path = os.path.join(self.phone.prefix, "var", "log", "sv", "xrnloops-sync")
+        self.write("xrnloop-sync", "[WARNING] before", '203.0.113.9 "GET /a HTTP/1.1" 200 -', seconds=90)
+        path = os.path.join(self.phone.prefix, "var", "log", "sv", "xrnloop-sync")
         earlier = logscan.Follower(path)
         earlier.read()
-        self.store.set_log_positions([("xrnloops", earlier.inode, earlier.offset)])
-        self.write("xrnloops-sync", "[WARNING] after")
+        self.store.set_log_positions([("xrnloop", earlier.inode, earlier.offset)])
+        self.write("xrnloop-sync", "[WARNING] after")
         watcher = Watcher(self.mac, self.store, self.inventory, clock=lambda: self.clock[0])
         watcher.minute_tick(self.clock[0])
         self.clock[0] += 60
         watcher.minute_tick(self.clock[0])
         self.assertEqual(self.totals()["warn"], 2)
         # The old request was traffic already; only the new pass's lines are.
-        self.assertNotIn("xrnloops", self.store.totals(3600, self.clock[0]))
+        self.assertNotIn("xrnloop", self.store.totals(3600, self.clock[0]))
 
     def test_before_reads_only_what_was_read_and_only_once(self):
-        folder = os.path.dirname(self.phone.log("xrnloops-sync", "a1", name="@400000001.s"))
-        self.phone.log("xrnloops-sync", "b1", "b2")
+        folder = os.path.dirname(self.phone.log("xrnloop-sync", "a1", name="@400000001.s"))
+        self.phone.log("xrnloop-sync", "b1", "b2")
         follow = logscan.Follower(folder)
         follow.read()
-        self.phone.log("xrnloops-sync", "c1")
+        self.phone.log("xrnloop-sync", "c1")
         self.assertEqual(logscan.before(folder, follow.inode, follow.offset, 1000), ["a1", "b1", "b2"])
         self.assertEqual(logscan.before(folder, follow.inode, follow.offset, 4), ["b2"])
         self.assertEqual(logscan.before(folder, 0, 0, 1000), [])
 
     def test_old_messages_and_counts_go(self):
-        self.write("xrnloops-sync", "[WARNING] long ago")
+        self.write("xrnloop-sync", "[WARNING] long ago")
         self.watcher.minute_tick(self.clock[0])
         later = self.clock[0] + metrics.KEEP_DAYS * 86400 + 7200
         self.store.roll_up(later)
@@ -1363,11 +1433,11 @@ class LogCounts(Base):
 
     def test_lines_by_level_start_where_counting_began(self):
         self.assertEqual(self.store.log_history("24h", self.clock[0])["at"], [])
-        self.write("xrnloops-sync", "[WARNING] first")
+        self.write("xrnloop-sync", "[WARNING] first")
         self.watcher.minute_tick(self.clock[0])
         doc = self.store.log_history("24h", self.clock[0])
         self.assertLessEqual(len(doc["at"]), 2)
-        self.assertEqual(sum(doc["services"]["xrnloops"]["warn"]), 1)
+        self.assertEqual(sum(doc["services"]["xrnloop"]["warn"]), 1)
 
 
 class LogRatings(Base):
@@ -1404,22 +1474,22 @@ class LogRatings(Base):
         return {level: sum(values) for level, values in levels.items()}
 
     def test_a_traceback_is_one_error_that_says_its_cause(self):
-        self.write("xrnloops-sync", *self.TRACE, "listening on 127.0.0.1")
+        self.write("xrnloop-sync", *self.TRACE, "listening on 127.0.0.1")
         self.assertEqual(self.counted(), {"info": 1, "warn": 0, "error": 1})
         groups = self.store.log_groups(self.clock[0] - 3600)
         self.assertEqual([g["text"] for g in groups], ["BrokenPipeError: [Errno 32] Broken pipe"])
 
     def test_a_chained_traceback_is_one_error_that_says_its_last_exception(self):
-        self.write("xrnloops-sync", *self.CHAINED, *self.CHAINED)
+        self.write("xrnloop-sync", *self.CHAINED, *self.CHAINED)
         self.assertEqual(self.counted()["error"], 2)
         groups = self.store.log_groups(self.clock[0] - 3600)
         self.assertEqual([(g["text"], g["count"]) for g in groups], [("OSError: [Errno 98] Address already in use", 2)])
 
     def test_a_traceback_cut_by_a_pass_is_still_one(self):
         now = self.ago(seconds=0)
-        self.phone.log("xrnloops-sync", *(f"{stamp_of(now)} {t}" for t in self.CHAINED[:4]))
+        self.phone.log("xrnloop-sync", *(f"{stamp_of(now)} {t}" for t in self.CHAINED[:4]))
         self.watcher.minute_tick(self.clock[0])
-        self.phone.log("xrnloops-sync", *(f"{stamp_of(now)} {t}" for t in self.CHAINED[4:]))
+        self.phone.log("xrnloop-sync", *(f"{stamp_of(now)} {t}" for t in self.CHAINED[4:]))
         self.clock[0] += 60
         self.assertEqual(self.counted()["error"], 1)
 
@@ -1455,10 +1525,10 @@ class LogRatings(Base):
         self.assertEqual(self.counted(), {"info": 0, "warn": 1, "error": 1})
 
     def test_a_bot_that_isnt_ok_is_a_warning_on_the_server_page(self):
-        # xrninsta logs its bots' state when it changes. From 18 to 21 Nov 2026 the song bot answered
+        # xrnins logs its bots' state when it changes. From 18 to 21 Nov 2026 the song bot answered
         # no one, and when it learned to say why ("bot: badchat: ..."), the hub counted that as info,
         # so the Server page never showed it.
-        self.write("xrninsta",
+        self.write("xrnins",
                    'bot: badchat: the "chat" in bot.json is "<your chat id>", which isn\'t a chat id '
                    "(a number such as 123456789), so it answers no one",
                    'bot: update 9 from chat 1234 ignored: the "chat" in bot.json is "<your chat id>"',
@@ -1469,7 +1539,7 @@ class LogRatings(Base):
                    "bot: ok")
         self.assertEqual(self.counted(), {"info": 3, "warn": 3, "error": 0})
         groups = self.store.log_groups(self.clock[0] - 3600)
-        self.assertEqual({(g["service"], g["level"]) for g in groups}, {("xrninsta", "warn")})
+        self.assertEqual({(g["service"], g["level"]) for g in groups}, {("xrnins", "warn")})
         self.assertEqual(sorted(": ".join(g["text"].split(": ")[:2]) for g in groups),
                          ["bot: badchat", "covers bot: otherchat", "covers: missing"])
 
@@ -1481,7 +1551,15 @@ class LogRatings(Base):
             self.assertEqual(logscan.level_of(f"covers: {state}: why"), "warn", state)
         self.assertEqual(logscan.level_of("bot: error: ConnectionResetError: [Errno 104] reset"), "warn")
         for line in ("bot: ok", "covers bot: ok", "covers: ok", "bot: update 9 from chat 4242 ignored: why",
-                     "covers: first start, after 2am: why", "robot: badchat: not xrninsta's"):
+                     "covers: first start, after 2am: why", "robot: badchat: not xrnins'"):
+            self.assertEqual(logscan.level_of(line), "info", line)
+
+    def test_the_youtube_playlists_state_is_a_warning_unless_it_is_ok(self):
+        # xrnins keeps a YouTube playlist and says each change of its state once, as its bots do.
+        for state in ("quota", "signin", "noplaylist", "busy", "unreachable", "error"):
+            self.assertEqual(logscan.level_of(f"youtube: {state}: why"), "warn", state)
+        self.assertEqual(logscan.level_of("youtube: noplaylist"), "warn")
+        for line in ("youtube: ok", "youtube: song 12 was taken out of the playlist on YouTube; it stays out"):
             self.assertEqual(logscan.level_of(line), "info", line)
 
     def test_lines_that_only_sound_alarming_are_info(self):
@@ -1491,21 +1569,21 @@ class LogRatings(Base):
         self.assertEqual(self.counted(), {"info": 3, "warn": 0, "error": 0})
 
     def test_the_newest_lines_show_a_traceback_as_its_cause(self):
-        self.write("xrnloops-sync", *self.TRACE)
-        lines = self.watcher.log_lines("xrnloops", "info", "", 10)
+        self.write("xrnloop-sync", *self.TRACE)
+        lines = self.watcher.log_lines("xrnloop", "info", "", 10)
         self.assertEqual([(r["level"], r["text"]) for r in lines], [("error", "BrokenPipeError: [Errno 32] Broken pipe")])
 
 
 class Timeline(Base):
     def test_every_incident_of_the_last_month_is_on_the_timeline(self):
         for i in range(70):
-            self.store.note_incident("restart", "xrnloops", NOW - i * 3600)
+            self.store.note_incident("restart", "xrnloop", NOW - i * 3600)
         self.store.note_incident("down", "xrnrule", NOW - 40 * 86400, ended=NOW - 40 * 86400 + 600)
         self.store.open_incident("unplugged", "phone", NOW - 50 * 86400)
         doc = self.watcher.services_doc()
         self.assertEqual(len(doc["incidents"]), 60)  # as the phone app reads it
         kinds = [(i["kind"], i["target"]) for i in doc["timeline"]]
-        self.assertEqual(kinds.count(("restart", "xrnloops")), 70)
+        self.assertEqual(kinds.count(("restart", "xrnloop")), 70)
         self.assertNotIn(("down", "xrnrule"), kinds)
         self.assertIn(("unplugged", "phone"), kinds)  # still going, however long ago it began
 
@@ -1534,7 +1612,7 @@ class FitDays(Base):
     def test_before_the_first_sweep_or_with_nothing_sent_every_day_is_unknown(self):
         self.watcher.data = None
         self.assertEqual(self.watcher.fit_days(NOW), [None] * 30)
-        self.watcher.data = {"fed": {"days": self.days_back(30), "apps": {"xrnloops": [1] * 30}}}
+        self.watcher.data = {"fed": {"days": self.days_back(30), "apps": {"xrnloop": [1] * 30}}}
         self.assertEqual(self.watcher.fit_days(NOW), [None] * 30)
 
 

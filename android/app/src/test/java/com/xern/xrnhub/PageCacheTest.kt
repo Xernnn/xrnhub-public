@@ -37,10 +37,10 @@ class PageCacheTest {
         val cache = PageCache()
         cache["api/server/history?range=1h"] = "hour"
         cache["api/server/history?range=24h"] = "day"
-        cache["api/server/history?range=24h&service=xrnloops"] = "one service"
+        cache["api/server/history?range=24h&service=xrnloop"] = "one service"
         assertEquals("hour", cache["api/server/history?range=1h"])
         assertEquals("day", cache["api/server/history?range=24h"])
-        assertEquals("one service", cache["api/server/history?range=24h&service=xrnloops"])
+        assertEquals("one service", cache["api/server/history?range=24h&service=xrnloop"])
         cache.clear()
         assertEquals(0, cache.size)
     }

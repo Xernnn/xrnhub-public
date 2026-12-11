@@ -3,18 +3,19 @@
 import { showApps } from "./apps.js";
 import { SignedOut, fill, getJson, h, hideTip, toast, whenSignedOut } from "./dom.js";
 import { showReview } from "./review.js";
+import { focusSearch, showSearch, stopSearch } from "./search.js";
 import { showServer, stopServer } from "./server.js";
 import { serviceLogo, serviceName } from "./serverkit.js";
 import { showToday, todayKey } from "./today.js";
 
 const REFRESH_MS = 60000;
 const HEALTH_MS = 300000;
-const VIEWS = { server: showServer, today: showToday, review: showReview, apps: showApps };
+const VIEWS = { server: showServer, today: showToday, review: showReview, apps: showApps, search: showSearch };
 // Pages that went, and where an old address of theirs lands: the nudge rules are switched on the
 // cards on Today now.
 const MOVED = { nudges: "today" };
-const TABS = [["server", "Server"], ["today", "Today"], ["review", "Review"], ["apps", "Apps"]];
-const APPS = [["xrnloops", "Habits"], ["xrnrule", "Blocks"]];
+const TABS = [["server", "Server"], ["today", "Today"], ["review", "Review"], ["apps", "Apps"], ["search", "Search"]];
+const APPS = [["xrnloop", "Habits"], ["xrnrule", "Blocks"]];
 
 const root = document.getElementById("app");
 let shownTab = "";
@@ -37,6 +38,7 @@ const ICONS = {
   today: "M5 12.5 9.5 17 19 7",
   review: "M5 19V11M12 19V5M19 19v-5",
   apps: "M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM15 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z",
+  search: "M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.5 15.5l5 5",
   signOut: "M9 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3M15 16l4-4-4-4M19 12H9",
 };
 
@@ -84,6 +86,7 @@ async function checkHealth() {
 function showSignIn() {
   clearInterval(refreshTimer);
   stopServer();
+  stopSearch();
   hideTip();
   shownTab = "";
   const error = h("p", { class: "error", role: "alert" });
@@ -123,6 +126,7 @@ async function render() {
   let view = document.getElementById("view");
   if (!view || shownTab !== tab) {
     stopServer();
+    stopSearch();
     // A chart's tip lives on the body and goes on pointerleave, which a mark removed with its page
     // never sends: it stayed over the next page.
     hideTip();
@@ -165,7 +169,22 @@ function menuOpen() {
   }
 }
 
+/** To the box on the Search page, from anywhere. */
+async function goSearch() {
+  if (shownTab !== "search") {
+    history.pushState(null, "", "#search");
+    await render();
+  }
+  focusSearch();
+}
+
 document.addEventListener("keydown", (event) => {
+  // Ctrl+K works while typing too; not over a sheet, whose page is behind it.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === "k") {
+    event.preventDefault();
+    if (root.querySelector(".frame") && !document.querySelector("dialog[open]")) goSearch();
+    return;
+  }
   const tag = event.target.tagName;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.querySelector("dialog[open]") || menuOpen()) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -173,6 +192,10 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "r") location.hash = "#review";
   if (event.key === "a") location.hash = "#apps";
   if (event.key === "h" || event.key === "s") location.hash = "#server";
+  if (event.key === "/") {
+    event.preventDefault();
+    goSearch();
+  }
   if (event.key === "t" && shownTab !== "today") location.hash = "#today";
 });
 

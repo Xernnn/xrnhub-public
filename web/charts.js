@@ -12,26 +12,41 @@ import { serviceLogo, serviceName } from "./serverkit.js";
 // Each service keeps its logo's colour wherever it appears, so a filter never repaints one. The
 // tokens in style.css carry a lighter step of the same hue where dark mode needs one.
 const COLORS = {
-  xrnloops: "var(--svc-xrnloops)",
+  xrnloop: "var(--svc-xrnloop)",
   xrnrule: "var(--svc-xrnrule)",
   xrnhome: "var(--svc-xrnhome)",
   xrntube: "var(--svc-xrntube)",
   xrnwal: "var(--svc-xrnwal)",
-  xrninsta: "var(--svc-xrninsta)",
+  xrnins: "var(--svc-xrnins)",
   xrnfit: "var(--svc-xrnfit)",
   xrnhub: "var(--svc-xrnhub)",
   xrnnote: "var(--svc-xrnnote)",
   xrnimg: "var(--svc-xrnimg)",
+  xrnmail: "var(--svc-xrnmail)",
+  xrnmark: "var(--svc-xrnmark)",
+  xrnmoni: "var(--svc-xrnmoni)",
+  xrndrop: "var(--svc-xrndrop)",
+  xrndocs: "var(--svc-xrndocs)",
+  xrncards: "var(--svc-xrncards)",
   calendar: "var(--svc-calendar)",
   tailscale: "var(--svc-system)",
   ssh: "var(--svc-system)",
 };
 // For red-green colour blindness the tiles of a lightness run together: xrnwal's yellow-green with
-// xrntube's red, xrnnote's yellow and xrnrule's orange, and xrnfit's heart red with xrnloops' and
+// xrntube's red, xrnnote's yellow and xrnrule's orange, and xrnfit's heart red with xrnloop's and
 // xrnhome's dark greens. Among several lines xrnwal's and xrnfit's are dashed so those still tell
 // apart. Stacks keep them apart by order: other services sit between them.
 const DASHED = new Set(["xrnwal", "xrnfit"]);
-export const SERVICE_ORDER = ["xrnloops", "xrnrule", "xrnhome", "xrntube", "xrnwal", "xrninsta", "xrnhub", "calendar", "xrnfit"];
+// The services charted, in the order they stack, and those whose logs can be picked: the server's
+// own list (/api/server/names, from what its monitor watches), so a new service shows by itself.
+// setServiceNames fills them before the first section draws; these are live bindings.
+export let SERVICE_ORDER = [];
+export let LOG_SERVICES = [];
+
+export function setServiceNames(doc) {
+  SERVICE_ORDER = Array.isArray(doc?.charts) ? doc.charts : [];
+  LOG_SERVICES = Array.isArray(doc?.logs) ? doc.logs : [];
+}
 export const colorOf = (name) => COLORS[name] ?? "var(--series)";
 export const dashedOf = (name) => DASHED.has(name);
 

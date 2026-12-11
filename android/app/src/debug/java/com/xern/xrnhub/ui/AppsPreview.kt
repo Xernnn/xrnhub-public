@@ -15,27 +15,39 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.xern.xrnhub.data.HubApp
 import com.xern.xrnhub.data.Installed
+import com.xern.xrnhub.data.LaptopVersion
+import com.xern.xrnhub.data.PartVersion
 import com.xern.xrnhub.data.Release
+import com.xern.xrnhub.data.Repo
 
 private val now = System.currentTimeMillis() / 1000.0
 private val rule = HubApp(
     "xrnrule", "time",
     listOf("Phone", "Laptop", "Browser", "Server"), "xrnrule", "https://example.test/xrnrule", true, "xrnrule",
     packageName = "com.xern.xrnrule", web = "/xrnrule/", up = true, since = now - 23 * 86400, records = 27, unit = "reports", week = 13, lastIn = now - 1300,
-    released = listOf(Release("phone", "0.2.17", 17), Release("extension", "2.3.6")),
+    versions = listOf(PartVersion("Phone", "0.9.1"), PartVersion("Browser", "2.3.13")),
+    released = listOf(Release("phone", "0.9.1", 41), Release("extension", "2.3.13")),
 )
 private val loops = HubApp(
-    "xrnloops", "time",
-    listOf("Phone", "Laptop", "Server"), "xrnloops", "https://example.test/xrnloops", true, "xrnloops",
-    packageName = "com.xern.xrnloops", web = "/xrnloops/", up = false, records = 960, unit = "check-ins", week = 22, lastIn = now - 400,
+    "xrnloop", "time",
+    listOf("Phone", "Laptop", "Server"), "xrnloop", "https://example.test/xrnloop", true, "xrnloop",
+    packageName = "com.xern.xrnloop", web = "/xrnloop/", up = false, records = 960, unit = "check-ins", week = 22, lastIn = now - 400,
+    versions = listOf(PartVersion(null, "2.4.0")),
+)
+private val cal = HubApp(
+    "xrncal", "time", listOf("Phone", "Laptop", "Server"), "xrncal-desktop", "https://example.test/xrncal-desktop", true,
+    "calendar", server = "calendar", packageName = "com.xern.xrncal", up = true, since = now - 9 * 86400,
+    repos = listOf(Repo("Phone", "xrncal-android", "https://example.test/xrncal-android"), Repo("Laptop", "xrncal-desktop", "https://example.test/xrncal-desktop")),
+    versions = listOf(PartVersion("Phone", "1.2.1"), PartVersion("Laptop", "1.2.3")),
+    laptop = LaptopVersion("1.2.3", listOf("1.2.2"), now - 3600),
 )
 private val social = HubApp(
     "xrnsoc", "focus",
-    listOf("Browser"), "xrnsoc", "https://example.test/xrnsoc", true,
+    listOf("Browser"), "xrnsoc", "https://example.test/xrnsoc", true, versions = listOf(PartVersion(null, "2.2.1")),
 )
 private val insta = HubApp(
-    "xrninsta", "play", listOf("Server", "Telegram"), "xrninsta",
-    "https://example.test/xrninsta", true, "xrninsta", web = "/xrninsta/", up = true, since = now - 2 * 86400, records = 90,
+    "xrnins", "play", listOf("Server", "Telegram"), "xrnins",
+    "https://example.test/xrnins", true, "xrnins", web = "/xrnins/", up = true, since = now - 2 * 86400, records = 90,
     unit = "songs", week = 7, lastIn = now - 5000,
 )
 private val server = HubApp(
@@ -50,8 +62,9 @@ private val fit = HubApp(
 @Composable
 private fun Cards() {
     Column(Modifier.background(colors.bg).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AppCard(rule, Installed("0.2.16", 16), "https://example.test/xrnhub")
-        AppCard(loops, Installed("2.3.3", 20303), "https://example.test/xrnhub")
+        AppCard(rule, Installed("0.9.0", 40), "https://example.test/xrnhub")
+        AppCard(loops, Installed("2.4.0", 20400), "https://example.test/xrnhub")
+        AppCard(cal, Installed("1.2.1", 14), null)
         AppCard(fit, null, null)
         AppCard(social, null, null)
         AppCard(insta, null, "https://example.test/xrnhub")

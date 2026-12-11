@@ -71,15 +71,6 @@ OWN_POLL = "%/api/server/now"
 LOG_LEVELS = ("info", "warn", "error")  # this page asking; nobody wants it topping the list of what's busy
 
 
-# Services renamed since rows were written under their old names: old -> new.
-RENAMED = {"xrnwallet": "xrnwal", "xrnnotes": "xrnnote", "xrnphotos": "xrnimg"}
-# Each table, and its column naming a service or an app.
-NAMED = (
-    ("service", "name"), ("traffic", "name"), ("incidents", "target"), ("paths", "name"), ("logins", "name"),
-    ("data_days", "app"), ("log_state", "name"), ("log_counts", "name"), ("log_groups", "name"),
-)
-
-
 def local_day(stamp):
     return datetime.fromtimestamp(stamp).date().isoformat()
 
@@ -93,21 +84,6 @@ class Store:
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self.path = os.path.join(data_dir, "monitor.sqlite")
-        self.carry_over_renames()
-
-    def carry_over_renames(self):
-        """Rows kept under a service's old name take its new one, once, so its charts, traffic, logs
-        and incidents go on as one history. Where the new name has a row for the same moment already,
-        that one stays and the old one goes."""
-        with self.lock, self.db:
-            for old, new in RENAMED.items():
-                done = f"renamed_{old}"
-                if self.db.execute("SELECT 1 FROM meta WHERE key = ?", (done,)).fetchone():
-                    continue
-                for table, column in NAMED:
-                    self.db.execute(f"UPDATE OR IGNORE {table} SET {column} = ? WHERE {column} = ?", (new, old))
-                    self.db.execute(f"DELETE FROM {table} WHERE {column} = ?", (old,))
-                self.db.execute("INSERT INTO meta(key, value) VALUES(?, 1)", (done,))
 
     def rows(self, sql, args=()):
         with self.lock:

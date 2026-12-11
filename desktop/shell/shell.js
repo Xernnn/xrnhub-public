@@ -18,6 +18,7 @@ const GLYPHS = {
   today: 'M5 12.5 9.5 17 19 7',
   review: 'M5 19V11M12 19V5M19 19v-5',
   apps: 'M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM15 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z',
+  search: 'M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.5 15.5l5 5',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4'
 }
 
@@ -65,7 +66,7 @@ function drawNav() {
   const locked = !state.address || state.panel === 'setup'
   const items = []
   let group = null
-  state.pages.forEach((page, index) => {
+  state.pages.forEach(page => {
     if (page.group !== group) {
       if (group) items.push(h('div', { class: 'divider', role: 'separator' }))
       group = page.group
@@ -76,7 +77,7 @@ function drawNav() {
       class: 'item',
       'data-page': page.id,
       'aria-current': page.id === state.active && !state.panel ? 'page' : null,
-      title: `${page.label}${index < 9 ? ` · Ctrl+${index + 1}` : ''}`,
+      title: `${page.label}${page.key ? ` · ${page.key}` : ''}`,
       disabled: locked,
       onclick: () => api.open(page.id)
     }, pageIcon(page.icon), h('span', { class: 'label' }, page.label), down && h('span', { class: 'down', 'aria-label': 'down' })))
@@ -105,16 +106,22 @@ function field(name, title, attrs) {
   return { input, node: h('label', { class: 'field' }, h('span', null, title), input) }
 }
 
+/** The keyring holds a device login the server hasn't refused: setting up needs only the address. */
+const withDevice = () => !!state.device && state.device.state !== 'refused'
+// What setting up last said, for a panel drawn again meanwhile (a refused device login asks for the password).
+let setupSaid = ''
+
 function setupPanel() {
+  const device = withDevice()
   const address = field('address', 'Server address', { value: state.address ?? '', placeholder: 'homeserver.example.ts.net', autocapitalize: 'none', spellcheck: 'false', required: true })
   const user = field('user', 'Name', { value: state.user ?? '', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true })
   const password = field('password', 'Sync password', { type: 'password', autocomplete: 'current-password', required: true })
-  const error = h('p', { class: 'error', role: 'alert' })
+  const error = h('p', { class: 'error', role: 'alert' }, setupSaid)
   const submit = h('button', { class: 'primary wide', type: 'submit' }, 'Sign in')
   const inputs = { address: address.input, user: user.input, password: password.input }
   const onsubmit = async event => {
     event.preventDefault()
-    error.textContent = ''
+    error.textContent = setupSaid = ''
     for (const input of Object.values(inputs)) input.removeAttribute('aria-invalid')
     submit.disabled = true
     submit.textContent = 'Signing in…'
@@ -122,7 +129,9 @@ function setupPanel() {
     submit.disabled = false
     submit.textContent = 'Sign in'
     if (reply.ok) return
-    error.textContent = reply.error
+    setupSaid = reply.error
+    const shown = error.isConnected ? error : content.querySelector('.panel .error')
+    if (shown) shown.textContent = reply.error
     const wrong = inputs[reply.field]
     if (wrong) {
       wrong.setAttribute('aria-invalid', 'true')
@@ -133,8 +142,9 @@ function setupPanel() {
   const node = h('form', { class: 'panel', onsubmit },
     h('img', { src: 'vendor/icon.svg', alt: '' }),
     h('h1', null, 'Sign in to the home server'),
-    address.node, user.node, password.node, error, submit,
-    !state.keyring && h('p', { class: 'left small' }, 'No keyring: password not kept'))
+    address.node, !device && user.node, !device && password.node, error, submit,
+    !device && !state.keyring && h('p', { class: 'left small' }, 'No keyring: password not kept'))
+  if (device) return { node, focus: state.address ? submit : address.input }
   return { node, focus: state.address ? (state.user ? password.input : user.input) : address.input }
 }
 
@@ -162,7 +172,9 @@ function signInPanel() {
 function settingsPanel() {
   const facts = h('dl', { class: 'facts' },
     h('div', null, h('dt', null, 'Server'), h('dd', null, state.address ?? '')),
-    h('div', null, h('dt', null, 'Signed in as'), h('dd', null, state.user ?? '')),
+    state.device?.state === 'on'
+      ? h('div', null, h('dt', null, 'Device login'), h('dd', null, state.device.id))
+      : h('div', null, h('dt', null, 'Signed in as'), h('dd', null, state.user ?? '')),
     h('div', null, h('dt', null, 'Passwords'), h('dd', null, state.keyring ? 'In the system keyring' : 'Not kept (no keyring)')))
   const done = h('button', { class: 'primary', type: 'button', onclick: () => api.panel(null) }, 'Done')
   const node = h('div', { class: 'panel' },
@@ -188,9 +200,9 @@ function problemPanel() {
 function drawContent() {
   let key = ''
   let make = null
-  if (state.panel === 'setup') [key, make] = ['setup', setupPanel]
+  if (state.panel === 'setup') [key, make] = [`setup ${withDevice()}`, setupPanel]
   else if (state.panel === 'sign-in' && state.question) [key, make] = [`sign-in ${state.question.url} ${state.question.retry}`, signInPanel]
-  else if (state.panel === 'settings') [key, make] = [`settings ${state.keyring}`, settingsPanel]
+  else if (state.panel === 'settings') [key, make] = [`settings ${state.keyring} ${state.device?.state}`, settingsPanel]
   else if (state.problem) [key, make] = [`problem ${state.problem.url} ${state.problem.code}`, problemPanel]
   if (key === shownPanel) return
   shownPanel = key

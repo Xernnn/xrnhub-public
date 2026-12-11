@@ -42,13 +42,14 @@ install -m 644 build/icon.png "$ICON_DIR/${APP_ID}.png"
 # /tmp files untouched for 10 days, from under an app left running that long. The app gets this
 # TMPDIR too, so Chromium's single-instance socket goes in the same user-only folder, and a second
 # start still finds the open window through the link to that socket in the profile.
-# `xrnhub --page=today` opens a page, in the window already open if there is one.
+# `xrnhub --page=today` opens a page, in the window already open if there is one, and
+# `xrnhub --open=/xrnimg/#search/beach` one at an address of its own.
 cat > "$DESKTOP_DIR/${APP_ID}.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=xrnhub
 GenericName=Home server
-Comment=The home server's pages in one window: the hub, habits, blocks, home, insta and calendars
+Comment=The home server's pages in one window: the hub, habits, blocks, home, insta, photos, notes, documents and cards
 Exec=env NO_CLEANUP=1 "TMPDIR=${UNPACK_DIR}" "${TARGET}" --appimage-extract-and-run
 Icon=${ICON_DIR}/${APP_ID}.png
 Terminal=false

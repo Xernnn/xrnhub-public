@@ -4,10 +4,12 @@ Everything the xrn apps know about you, as plain JSON, under `/xrnhub/api/v1`. I
 answer is worked out when it's asked for, from the services' files, or for health from what xrnfit
 posts to the hub. It's meant for scripts, and later for an assistant.
 
-What's in it: habits (xrnloops), the calendar (Radicale), money (xrnwal), the home inventory
-(xrnhome), the song-of-the-day list (xrninsta), blocks and what the devices logged (xrnrule), what
+What's in it: habits (xrnloop), the calendar (Radicale), money (xrnwal), the home inventory
+(xrnhome), the song-of-the-day list (xrnins), blocks, what the devices logged and their screen
+time (xrnrule), what
 apps report to the hub, and health: steps, heart rate, sleep, weight, SpO2 and stress (xrnfit). What
-isn't: xrntube's blocklist, mail (it stays on the laptop; xrnmail only sends counts), and the
+isn't: the bookmarks, open tabs and photo library themselves (xrnmark, xrnimg), which only
+`/api/v1/search` finds things in; xrntube's blocklist; mail (it stays on the laptop; xrnmail only sends counts), and the
 server monitor, which keeps its own pages under `/api/server`.
 
 ## Signing in
@@ -27,23 +29,36 @@ Tokens are made on the server, which keeps only their hash:
 ```sh
 cd ~/xrnhub
 python xrnhub.py token add "laptop scripts" --data ~/xrnhub/data --users ~/.config/xrn-sync/users
-python xrnhub.py token list ...       # id, when it was made, its name
+python xrnhub.py token add "auto ticks" --paths health/weight,calendar,money/transactions,inventory ...
+python xrnhub.py token add "search panel" --paths search ...
+python xrnhub.py token list ...       # id, when it was made, when it was last used, its name, what it reads
 python xrnhub.py token revoke <id> ...
 ```
 
 `add` prints the token once. A token reads its user's data: the first user in the users file
-unless `--user` says otherwise. It stops working when it's revoked, or when its user leaves the
+unless `--user` says otherwise. With `--paths` it reads only those parts of `/api/v1` (each with
+what's under it: `health` covers `health/weight`); anywhere else it gets a 403, which isn't counted
+as a wrong login. A path that isn't part of the API is refused when the token is made. Without
+`--paths` it reads all of `/api/v1`, as every token made before 27 Nov 2026 does. When each token
+was last used is written to `tokens-seen.json` beside `tokens.json`, at most every 10 minutes, and
+`list` shows it. It stops working when it's revoked, or when its user leaves the
 users file, and the running hub notices either at once. A new sync password doesn't end it: after a
 leak, revoke the tokens too. Wrong tokens count toward the same limit as
 wrong passwords: ten from one address in 15 minutes, then 429. Using a right token clears none of
-them.
+them, and the limit never refuses a right one.
+
+A **device token** (`Bearer xrndev_…`) is something else: a full login for one device, in place of
+the sync password, to the services it was made for. One made for `xrnhub` reads `/api/v1` too, and
+everything else the password reaches here, but can't sign a browser in. They're made and revoked
+on the server in `device-tokens.json` beside the users file (`server/hublib/devices.py`); give a
+script a read-only token all the same.
 
 ## How answers read
 
 - **Times** are ISO 8601 with the server's offset: `"2026-11-15T16:04:00+11:00"`. A whole day is
   `"2026-11-15"`.
-- **Ranges** are `from` and `to`, both days, both included. Each endpoint says what it does without
-  them. A habit day starts at xrnloops' day start hour (`dayStartHour`, 3 by default), so 01:30
+- **Ranges** are `from` and `to`, both days, both included, each from 1900-01-01 to 2100-12-31.
+  Each endpoint says what it does without them. A habit day starts at xrnloop's day start hour (`dayStartHour`, 3 by default), so 01:30
   belongs to the day before. Everything else counts days on the server's clock.
 - **Money** is whole cents, with the currency code beside it. `baseCents` and `…BaseCents` are in
   the wallet's base currency (`currency` on `/money`).
@@ -61,7 +76,7 @@ What's here. `sources` says how much each app holds and when its files last chan
 
 ### `GET /api/v1/habits`
 
-Every habit in xrnloops' order, archived ones included.
+Every habit in xrnloop's order, archived ones included.
 
 ```json
 {"today": "2026-11-15", "dayStartHour": 3, "habits": [
@@ -75,8 +90,8 @@ Every habit in xrnloops' order, archived ones included.
 - `kind` is `yesno` or `measurable`. A measurable habit has a `target`; `atMost` means staying under
   it is the goal.
 - `today` is null when nothing is entered yet.
-- `streak` counts days in a row for daily habits (0 for the others). A skip neither breaks it nor
-  adds to it, and today not done yet doesn't end it.
+- `streak` counts days in a row for daily habits (0 for the others). A skipped day is one of them,
+  on a number habit as on a yes/no one, as xrnloop counts it, and today not done yet doesn't end it.
 
 ### `GET /api/v1/habits/entries?from=&to=&habit=`
 
@@ -88,7 +103,7 @@ Entries day by day; by default the last 30 habit days. `habit` is an id from `/h
   {"habit": "…", "name": "Water", "date": "2026-11-14", "done": true, "amount": 9.0}]}
 ```
 
-`mark` is `yes` (ticked), `auto` (filled in by xrnloops because the habit's frequency was already
+`mark` is `yes` (ticked), `auto` (filled in by xrnloop because the habit's frequency was already
 met), `no` or `skip`. A day with no entry isn't listed. `note` appears only when there is one.
 
 ### `GET /api/v1/calendar?from=&to=`
@@ -127,23 +142,30 @@ and savings plans.
  "recurring": [{"type": "expense", "amountCents": 2000, "currency": "AUD", "category": "Rent", "account": "Everyday",
                 "note": "", "starts": "2026-01-05", "repeats": {"kind": "MONTHLY", "value": 5, "every": 1},
                 "times": null, "made": 3}],
- "savings": [{"name": "Trip", "targetCents": 200000, "currency": "AUD", "savedCents": 2500, "account": "Everyday", "note": ""}],
+ "savings": [{"id": 1, "name": "Trip", "targetCents": 200000, "currency": "AUD", "savedCents": 2500, "account": "Everyday", "note": ""}],
  "ledgers": [{"id": 1, "name": "Daily"}],
  "rates": {"VND": 0.00006}}
 ```
 
 - Balances are worked out as the app does: the opening balance, every bill, transfers and their
-  fees, and savings deposits, with amounts in another currency at the rate they were saved with.
+  fees, and savings deposits, with amounts in another currency at the rate they were saved with. A
+  deposit adds to its plan's account and, when it names the account it was paid from
+  (`fromAccountId`, since xrnwal's round 2), comes out of that one, at today's rate where the
+  currencies differ.
+  Once an account's balance has been corrected in the app, it is the latest correction plus only
+  the bills and deposits dated after it.
 - Net worth counts accounts marked to count, not archived. A credit account, or any below zero, is a
   debt.
 - A budget with a null `category` is the whole month's. A month starts on `monthStartsOn`.
+  `amountCents` is the amount set; what xrnwal's Rollover carries into a month isn't in it.
 - `recurring.times` is null for a bill that repeats for ever; `made` is how many have been entered.
 - `rates` turn one unit of each currency into the base currency.
 
 ### `GET /api/v1/money/transactions?from=&to=`
 
 Every expense, income and transfer in the range, oldest first; by default the last 30 days. There's
-no limit on the range: `from=2000-01-01` gets them all.
+no limit on the range: `from=2000-01-01` gets them all. `?id=` instead answers with one, whenever it
+was, or with none.
 
 ```json
 {"from": "2026-10-17", "to": "2026-11-15", "currency": "AUD",
@@ -172,12 +194,13 @@ Everything in xrnhome, by room and category.
    "history": [{"date": "2026-11-14T08:00:00.000Z", "action": "Used 1 bottle", "quantityBefore": 1, "quantityAfter": 0}]}]}
 ```
 
-`onShoppingList` leaves out what was snoozed. `created`, `updated` and history dates are as the app
+`onShoppingList` is the app's To buy: what was put on the list, and re-buy items that are low or
+whose stock has expired, leaving out what was snoozed for this trip. `created`, `updated` and history dates are as the app
 wrote them, in UTC.
 
 ### `GET /api/v1/songs`
 
-The song-of-the-day list kept by the xrninsta bot, oldest day first, and what's on hold.
+The song-of-the-day list kept by the xrnins bot, oldest day first, and what's on hold.
 
 ```json
 {"latestDay": 291, "genres": {"VPOP": 125, "USUK": 71},
@@ -198,15 +221,19 @@ xrnrule's blocks: what each one covers, whether it's open now, today's use, and 
 ```json
 {"day": "2026-11-15", "blocks": [
   {"id": "…", "name": "Social", "enabled": true, "mode": "allowance", "state": "open",
-   "usedMs": 600000, "limitMs": 1800000, "until": null,
+   "usedMs": 600000, "limitMs": 1800000, "opens": 2, "opensLimit": null, "until": null,
    "apps": ["com.example.feed"], "sites": ["example.com"], "exceptSites": [], "desktopApps": [],
    "needs": [{"text": "Go to the gym", "habit": "…", "habitName": "Gym", "done": true}]}]}
 ```
 
 - `mode` is `habit`, `allowance`, `schedule` or `lockdown`; `state` is `open`, `blocked` or `off`.
-  `until` is when an open session, pause or lockdown ends.
-- This is a reading, as the hub's Today page shows it. The devices' own engine decides what's
-  actually blocked.
+  `until` is when what holds it or opens it now ends: an unlock, a break, a lockdown, a forced
+  break after time in a row, or bought minutes.
+- `usedMs` and `opens` are today's use of its limit, every device's together, or the most any one
+  device used where each has its own; `limitMs` and `opensLimit` are null when it has none.
+- This is a reading, as the hub's Today page and xrnrule's own status page show it, by the engine's
+  rules. The devices' own engine decides what's actually blocked; a wait before an app opens is
+  only on the device.
 - xrnrule's settings, the sentence that buys extra minutes among them, never leave the server.
 
 ### `GET /api/v1/blocks/events?from=&to=`
@@ -224,6 +251,31 @@ What the devices logged, oldest first; by default the last 7 days. xrnrule keeps
 `break` or `bought` (minutes bought with the sentence). `block` is null for a block that has since
 been deleted.
 
+### `GET /api/v1/screen-time?from=&to=&device=`
+
+Time per app and site, a day at a time, on each device that counts it (the laptop and the phone,
+each its own row); by default the last 7 days. xrnrule keeps 120.
+
+```json
+{"from": "2026-11-09", "to": "2026-11-15", "days": [
+  {"day": "2026-11-15", "device": "laptop", "totalMs": 7200000,
+   "apps": [{"id": "zen", "name": "Zen Browser", "ms": 5400000}, {"id": "steam", "name": "Steam", "ms": 1800000}],
+   "sites": [{"host": "example.org", "ms": 2400000}]},
+  {"day": "2026-11-15", "device": "phone", "totalMs": 3600000,
+   "apps": [{"id": "com.example.reader", "name": "Reader", "ms": 3600000}],
+   "sites": [{"host": "example.org", "ms": 600000}]}]}
+```
+
+- `day` is the device's own date. `totalMs` is the apps' time: a site's time is part of its
+  browser's, so the sites don't add to it. The devices' rows aren't added up: a day's total over
+  both is the sum of its rows.
+- Apps and sites come most first. An app's `id` is the laptop's app id or the phone's package, and
+  its `name` the one that device gave, or the id when it gave none.
+- Not counted: on the laptop, a locked or sleeping laptop, three minutes and more without input;
+  on the phone, the screen off (an app's time is Android's own count); on both, block pages and
+  private windows as sites (xrnrule's `docs/laptop-screen-time.md`).
+- `device` keeps one device's days (`laptop` or `phone`).
+
 ### `GET /api/v1/events?from=&to=&app=`
 
 What apps reported to the hub with `POST /api/events`, oldest first; by default the last 7 days.
@@ -237,19 +289,72 @@ Today that's xrnmail's counts: how many messages are waiting, and when the next 
 
 At most 2,000 events come back at once; ask for a shorter range to see the rest.
 
+### `GET /api/v1/search?q=&source=&limit=`
+
+Everything the hub can find by its words: the calendar, money, the home inventory, habits, xrnmark's
+bookmarks and open tabs, xrnimg's albums, places and days, and the owner's songs. Best first, each with
+what to open.
+
+```json
+{"q": "dent", "ready": true,
+ "groups": [{"source": "calendar", "count": 3, "results": [
+   {"source": "calendar", "kind": "event", "id": "personal/ab12", "title": "Dentist",
+    "sub": "Wed 16 Dec 09:00 · Personal", "figure": null, "when": "2026-12-16T09:00:00+11:00",
+    "score": 950, "marks": [[0, 4]],
+    "open": {"app": "xrncal", "verb": "event", "uid": "ab12", "at": "2026-12-16T09:00:00+11:00"}}]}],
+ "top": ["calendar:personal/ab12", "money:bill/3"],
+ "jump": [{"app": "xrnimg", "verb": "search", "q": "dent"}], "took": 18}
+```
+
+- `q` is percent-encoded, spaces as `%20`. Its first 200 characters and 20 words count. Every word must
+  match the start of a word in the thing, accents and case aside ("da lat" finds "Đà Lạt"); one letter
+  matches titles only. Empty, or over 1,000 characters, is a 400.
+- "today", "yesterday", "13 June", "June 2025", "2025", "2025-06" and "2025-06-13" find what is on those
+  days, "12.50" and "$12.50" a bill of that amount. Without the currency sign they find the same words in
+  text too: "japan 2025" is an album's title, and "june 2025" what happened then.
+- A group is one source: `calendar`, `money`, `home`, `habits`, `bookmarks`, `tabs`, `photos`, `songs`.
+  `count` is all that match, `results` the best 5. With `source=` it's that one alone, up to 50, and
+  `limit=` takes fewer. The group with the best result comes first.
+- `top` names the best 4 of all the results shown, at most 2 from one source, as `source:id`.
+- `id` is a result's own within its source. `kind` is `event`; `bill`, `account`, `plan` or `repeat` (a
+  repeating bill); `item`; `habit`; `bookmark`; `tab`; `album`, `place` or `day`; `song` or `hold`.
+- `marks` are the spans of `title` that matched, [start, end) in UTF-16 units, as JavaScript and Kotlin
+  count. `sub` and `figure` are ready to show. `when` is null for a thing without a time; a repeating
+  event is one result, at its next time.
+- `open` says what to open, never how: an app, a verb and ids (`xrncal` event `uid` `at`, or day `at`;
+  `xrnwal` bill, account or plan `id`; `xrnhome` item `id`; `xrnloop` habit `id`; `xrnimg` album `id`,
+  place `id` and `name`, day `day`, or search `q`; `xrnins` song `id`, or page). A bookmark's or a tab's is
+  `{"app": "web", "verb": "open", "url"}`, always http or https. Null is a thing that can't be opened: an
+  address of another kind, an id that isn't one.
+- `jump` are the apps whose own search may find more, with the query.
+- `ready` is false while something is still being read, as for a moment after the hub starts; what's
+  there is answered with. A change to a file is found at the next search, the calendar's within a minute
+  or two.
+- What's searched for is never in the server's log, nor kept.
+
 ## Health
 
 Steps, distance, active energy, heart rate, sleep, weight, SpO2 and stress. xrnfit sends them from
 the phone: the watch's,
-which it fetches from the watch itself (before 2026-11-16 Gadgetbridge did), and the scale's
-weighings. The history importer sends what the old apps held. The hub keeps them for good, since
+which it fetches from the watch itself (before 2026-11-16 Gadgetbridge did), the phone's own step
+counter's (source `phone`), and the scale's weighings. The history importer sends what the old apps
+held. The hub keeps them for good, since
 there's no other copy (see "Sending health records" below).
 
 - **One source a day.** Sources can overlap (the watch through xrnfit and through Gadgetbridge on
   the day xrnfit took over; the watch and an old app's export), so for each day and kind (steps,
   distance, active energy, heart rate, resting heart rate, sleep, SpO2, stress) one source counts: the first of `xrnfit-watch`,
-  `gadgetbridge`, `xrnfit-scale`, `import-mifitness`, `import-renpho`, `import-googlefit` that has
+  `gadgetbridge`, `xrnfit-scale`, `import-mifitness`, `import-renpho`, `import-googlefit`, `phone` that has
   something that day, then any other by name. Weighings don't add up, so every source's are listed.
+- **The higher of the watch and the phone.** The watch isn't worn every day, and where both count
+  they never agree. On a day whose first source is the watch (`xrnfit-watch`, `gadgetbridge`) or the
+  phone, steps, distance and active energy are counted a quarter hour at a time from midnight, each
+  quarter hour taking whichever of the two has more in it (since 2026-12-01; from 2026-12-01's
+  morning until then, the watch's wherever it had anything). So the phone fills the hours and days
+  the watch was off, and a worn hour reads the higher count. A record across a quarter hour's edge is
+  shared out by time. The phone's counter under its older
+  names (`com.android.healthconnect.phone…`, before 2026-11-27) is `phone`, and a record sent under
+  two names counts once.
 - **Days** are on the server's clock. A reading belongs to the day it starts on, and a sleep to the
   day it ends on: Monday night's sleep is Tuesday's.
 - **Asleep** is every stage but `awake`: `light`, `deep`, `rem`, and `asleep` (a source that doesn't
@@ -298,13 +403,14 @@ Day by day, every day in the range, empty ones too; by default the last 30, at m
 ```
 
 - Sleep minutes are whole minutes per stage, and `minutes` is the time asleep. A nap and the night
-  from the same source add up, and `start`/`end` span both.
+  from the same source add up, and `start`/`end` are the night's, the longest of them
+  (`/api/v1/health/sleep` has each on its own).
 - `heartRate` has the day's samples and its resting rate. Either may be null when only the other came in.
 - `weightKg` is the day's last weighing.
 - `spo2` and `stress` are the lowest, mean and highest of the day's samples, whole numbers, or null
   when none came that day.
-- `distance` (metres) and `activeEnergy` (kcal) are the day's totals, whole numbers, from the source
-  that counts that day, as steps are; null when none came.
+- `distance` (metres) and `activeEnergy` (kcal) are the day's totals, whole numbers, counted as
+  steps are; null when none came.
 
 ### `GET /api/v1/health/heart-rate?from=&to=`
 
@@ -327,8 +433,8 @@ today, at most 7 days at once.
 ### `GET /api/v1/health/steps?from=&to=&every=`
 
 Steps summed in buckets of `every` minutes (1 to 1440, default 60), counted from each day's local
-midnight, oldest first; by default today. A day's steps come from the source that counts that day,
-as in `/days`.
+midnight, oldest first; by default today. A day's steps are counted as in `/days`: each quarter hour
+has the steps of whichever of the watch and the phone counted more in it.
 
 ```json
 {"from": "2026-11-15", "to": "2026-11-15", "every": 30,
@@ -361,18 +467,21 @@ Every weighing, every source's, oldest first; by default the last 365 days, with
 
 ```json
 {"from": "2025-11-16", "to": "2026-11-15", "weighings": [
-  {"at": "2026-11-15T07:05:00+11:00", "kg": 72.35, "impedance": 512, "source": "xrnfit-scale"},
-  {"at": "2026-06-20T07:30:00+10:00", "kg": 74.1, "source": "import-renpho",
+  {"at": "2026-11-15T07:05:00+11:00", "kg": 72.35, "impedance": 512, "source": "xrnfit-scale", "id": "scale-1763150700000"},
+  {"at": "2026-06-20T07:30:00+10:00", "kg": 74.1, "source": "import-renpho", "id": "r-2026-06-20-0730",
    "body": {"fat": 21.4, "musclePercent": 74.5, "waterPercent": 55.1, "visceral": 9, "bmr": 1712, "metabolicAge": 34}}]}
 ```
 
 `body` is there when the weighing came with a scale app's own body-composition figures (Renpho's
 export has them). It's kept as that app worked it out; xrnfit works out its own from `impedance`.
+`id` is the record's id under its `source`: with the sync login (not a read-only token),
+`POST /xrnhub/api/health/delete {"source", "id"}` (or `{"source", "kind", "at": <epoch ms>}`) deletes
+it, as xrnfit does for a guest's weighing; it answers `{"deleted": 1}`, or 0 if it was gone.
 
 ### Sending health records
 
-Not part of the read-only API, and a token can't do it: `POST /api/health` takes the sync password
-(or the page's sign-in cookie), as `/api/events` does.
+Not part of the read-only API, and a read-only token can't do it: `POST /api/health` takes the
+sync password, a device token made for `xrnhub`, or the page's sign-in cookie, as `/api/events` does.
 
 ```json
 {"source": "gadgetbridge",
@@ -414,6 +523,21 @@ Not part of the read-only API, and a token can't do it: `POST /api/health` takes
 - One bad record refuses the batch with a 400 that says why, and nothing lands. The answer is
   `{"upserted": 5, "deleted": 1}`, counting records; a delete of an id that isn't there counts 0.
 
+### Exporting health
+
+Not part of `/api/v1` either: the whole history goes to the server's owner alone. On the server,
+`python xrnhub.py health export [--from D] [--to D] [--format csv|json] [--out FILE] [--user U]
+--data D --users U` writes it to a file (mode 600; `--out -` prints it), and the Data page's Health
+export downloads the same from `GET /api/server/health-export?format=&from=&to=`, which takes the
+owner's sign-in and no token. `from` and `to` are days, either left out for all of it.
+
+- JSON: `{"exported", "from", "to", "records": [...]}`, each record as `POST /api/health` takes it,
+  with its `source`; a sleep adds `minutes`, which a post ignores. Posting the records back, a source
+  at a time and 1,000 to a request, gives the same rows. A range cuts a run of samples at its edge.
+- CSV: `source,id,kind,day,start,end,value,detail`, a line a row (a sample is a row); `start` and
+  `end` are local times to the millisecond with their offset, and `detail` is a sleep's stages or a
+  weighing's impedance and `body` as JSON.
+
 ### xrnfit on the Server page
 
 Not part of the read-only API either: the monitor's `GET /api/server/now`, which only the first
@@ -436,8 +560,25 @@ Services pages draw as xrnfit's row, since xrnfit has no service to list among `
   sample from any day. Times inside are epoch milliseconds, and each figure is null until one is in.
 - It's kept for a minute, and a batch to `/api/health` drops it.
 
+### xrnfit's releases
+
+Not part of the read-only API either: xrnfit updates itself from the hub, as the hub's phone app
+updates the keyboard. Its `scripts/release.py` puts the APK and an `app.json` naming it in the hub's
+`<data>/update/xrnfit/`, and the phone reads them with the login it sends health with (the sync
+password, a device token made for `xrnhub`, or the sign-in cookie); a read-only token can't.
+
+- `GET /api/xrnfit/update` answers the newest release, or 404 when there's none:
+
+  ```json
+  {"versionCode": 27, "versionName": "1.3.0", "apk": "xrnfit-27.apk", "size": 9437184,
+   "sha256": "<64 hex>"}
+  ```
+
+- `GET /api/xrnfit/update/<apk>` is that APK. `Range: bytes=N-`, with `If-Range: <ETag>`, gets the
+  rest of a download that broke off (206). Only a plain file name in that folder is served.
+
 ## Not built yet
 
 - Mail: what xrnmail would copy to the server, and so what this could serve, is still to be decided.
-- Writing anything through the API. Ticks still go through xrnloops' own API, as the hub's page
+- Writing anything through the API. Ticks still go through xrnloop's own API, as the hub's page
   does, and health comes in through `POST /api/health`, not `/api/v1`.

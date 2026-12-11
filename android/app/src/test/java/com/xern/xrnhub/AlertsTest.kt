@@ -1,15 +1,18 @@
 package com.xern.xrnhub
 
+import com.xern.xrnhub.data.Alert
 import com.xern.xrnhub.data.AlertBook
 import com.xern.xrnhub.data.Incident
 import com.xern.xrnhub.data.KEY_BLOCKED
 import com.xern.xrnhub.data.KEY_CUT_OFF
 import com.xern.xrnhub.data.KEY_QUIET
+import com.xern.xrnhub.data.KEY_REFUSED
 import com.xern.xrnhub.data.NowDoc
 import com.xern.xrnhub.data.alertWords
 import com.xern.xrnhub.data.heardFrom
 import com.xern.xrnhub.data.notAsked
 import com.xern.xrnhub.data.notHeard
+import com.xern.xrnhub.data.refusedAlert
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,7 +78,7 @@ class AlertsTest {
     @Test fun supervision_problems_have_words_of_their_own() {
         assertEquals("Server: nothing restarts its services", alertWords(Incident("supervisor", "phone")))
         assertEquals("Server: more than one runsvdir", alertWords(Incident("supervisor", "phone", detail = "2 running")))
-        assertEquals("xrnloops is running unsupervised", alertWords(Incident("unsupervised", "xrnloops", detail = "pid 8474")))
+        assertEquals("xrnloop is running unsupervised", alertWords(Incident("unsupervised", "xrnloop", detail = "pid 8474")))
         assertEquals("xrncal is supervised again", heardFrom(heardFrom(AlertBook(), doc(Incident("unsupervised", "calendar")), now).book, doc(), now).alerts.single().title)
     }
 
@@ -168,5 +171,32 @@ class AlertsTest {
         val week = 7 * 86_400_000L
         assertFalse(com.xern.xrnhub.data.Session("a", "b", "c", now - week + 1).isOld(now))
         assertTrue(com.xern.xrnhub.data.Session("a", "b", "c", now - week).isOld(now))
+    }
+
+    @Test fun the_background_check_asks_lightly_and_wants_no_points() {
+        assertEquals("api/server/now?since=1700000000000&lean=1", com.xern.xrnhub.data.checkPath(1_700_000_000_000))
+    }
+
+    @Test fun what_stops_the_server_checks_shows_as_short_labels() {
+        assertEquals(listOf("Autostart off", "Battery optimised"), com.xern.xrnhub.data.backgroundIssues(autostart = false, batteryExempt = false))
+        assertEquals(emptyList<String>(), com.xern.xrnhub.data.backgroundIssues(autostart = true, batteryExempt = true))
+        assertEquals(emptyList<String>(), com.xern.xrnhub.data.backgroundIssues(autostart = null, batteryExempt = true)) // a phone that won't say
+        assertEquals(true, com.xern.xrnhub.data.OemAutostart.opAllows(android.app.AppOpsManager.MODE_ALLOWED))
+        assertEquals(false, com.xern.xrnhub.data.OemAutostart.opAllows(android.app.AppOpsManager.MODE_IGNORED)) // HyperOS after an install
+        assertEquals(null, com.xern.xrnhub.data.OemAutostart.opAllows(android.app.AppOpsManager.MODE_DEFAULT))
+    }
+
+    @Test fun the_last_background_check_is_late_past_an_hour() {
+        val now = 1_700_000_000_000
+        assertEquals("Never" to true, com.xern.xrnhub.data.lastCheckWords(0, now))
+        assertEquals(false, com.xern.xrnhub.data.lastCheckWords(now - 20 * 60_000, now).second)
+        assertEquals(true, com.xern.xrnhub.data.lastCheckWords(now - 61 * 60_000, now).second)
+    }
+
+    @Test fun a_refused_background_check_says_the_alerts_are_off() {
+        // A 403 to the background check (not the owner, or a device login that doesn't reach the hub)
+        // stopped the checks with no word, so no alert came again and nothing said why.
+        assertEquals(Alert(KEY_REFUSED, "xrnhub alerts are off", "Not allowed for this device", loud = true), refusedAlert("Not allowed for this device"))
+        assertEquals("Owner only", refusedAlert(null).text)
     }
 }

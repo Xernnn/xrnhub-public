@@ -26,8 +26,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,23 +67,32 @@ import com.xern.xrnhub.data.DayHabit
 import com.xern.xrnhub.data.DayHealth
 import com.xern.xrnhub.data.Hours
 import com.xern.xrnhub.data.ReviewDoc
+import com.xern.xrnhub.data.Screen
 import com.xern.xrnhub.data.Temptations
 import com.xern.xrnhub.data.clock
 import com.xern.xrnhub.data.count
 import com.xern.xrnhub.data.dayPlain
+import com.xern.xrnhub.data.dayMinutes
 import com.xern.xrnhub.data.dayShort
+import com.xern.xrnhub.data.deviceName
 import com.xern.xrnhub.data.duration
 import com.xern.xrnhub.data.levelOf
 import com.xern.xrnhub.data.logText
 import com.xern.xrnhub.data.money
 import com.xern.xrnhub.data.monthOf
 import com.xern.xrnhub.data.plain
+import com.xern.xrnhub.data.span
+import com.xern.xrnhub.data.spanChange
+import com.xern.xrnhub.data.totals
+import com.xern.xrnhub.data.weekAverages
+import com.xern.xrnhub.data.weekMinutes
 import com.xern.xrnhub.data.weekChange
 import java.time.LocalDate
 
 private const val REVIEW_MS = 5 * 60_000L
 private const val YEAR_WEEKS = 53
 private const val WEEK_DAYS = 7
+private const val MINUTE_MS = 60_000.0
 private const val FARTHEST_DAY = 398L
 private val CELL = 15.dp
 private val CELL_GAP = 3.dp
@@ -90,6 +100,7 @@ private val MONTHS_HEIGHT = 16.dp
 private val MONTH_NAME = 12.dp
 private val HABIT_COLUMN = 42.dp
 private val BODY_COLUMN = 58.dp
+private val SCREEN_COLUMN = 72.dp // "32h 14m", a laptop's week, is wider than a health figure
 private val WEEKDAYS = listOf("M", "", "W", "", "F", "", "S")
 
 private fun addDays(iso: String, days: Long): String = LocalDate.parse(iso).plusDays(days).toString()
@@ -98,7 +109,7 @@ private fun addDays(iso: String, days: Long): String = LocalDate.parse(iso).plus
 private fun Stats(doc: ReviewDoc) {
     val t = doc.temptations
     val trend = doc.trend
-    Tiles(listOf(
+    Tiles(listOfNotNull(
         TileData(
             "Habits this week", trend?.let { "${it.thisWeek}%" } ?: "–", trend?.let { weekChange(it.thisWeek, it.lastWeek, "pts") },
             extra = trend?.let { { Gauge(it.thisWeek / 100.0, colors.good) } },
@@ -107,8 +118,36 @@ private fun Stats(doc: ReviewDoc) {
             "Days logged", "${doc.loggedDays}/${doc.windowDays}",
             extra = { Gauge(doc.loggedDays.toDouble() / doc.windowDays, colors.good) },
         ),
+        doc.screen?.let(::screenTile),
         TileData("Stopped this week", "${t.thisWeek}", weekChange(t.thisWeek, t.lastWeek, "")),
     ))
+}
+
+/** Last week's screen time a day, against the week before, as the web page's Screen tile. */
+private fun screenTile(screen: Screen): TileData {
+    val (now, before) = screen.weekAverages()
+    val days = screen.totals()
+    return TileData(
+        "Screen a day", now?.let(::span) ?: "–", if (now != null && before != null) spanChange(now, before) else null,
+        extra = { TileBars(days, colorOf("xrnrule")) },
+    )
+}
+
+/** A tile's month as bars from zero, today's in full colour. */
+@Composable
+private fun TileBars(values: List<Double>, tone: Color) {
+    val top = values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
+    Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+        val gap = 1.5.dp.toPx()
+        val n = values.size.coerceAtLeast(1)
+        val cell = (size.width - gap * (n - 1)) / n
+        values.forEachIndexed { i, value ->
+            if (value <= 0) return@forEachIndexed
+            val tall = (value / top).toFloat().coerceAtLeast(0.06f) * size.height
+            val color = if (i == values.lastIndex) tone else tone.copy(alpha = 0.45f)
+            drawRoundRect(color, Offset(i * (cell + gap), size.height - tall), Size(cell, tall), CornerRadius(1.5.dp.toPx()))
+        }
+    }
 }
 
 // ---- the year ----------------------------------------------------------------------------------
@@ -237,7 +276,7 @@ private fun minutes(n: Double): String = duration(n * 60)
  * A measure on the health card. Steps and sleep are amounts, drawn as bars from zero; the rest are
  * levels, drawn as dots between the month's lowest and highest. Each strip is its own scale.
  */
-private class BodyLine(val key: String, val label: String, val amount: Boolean, val text: (Double) -> String)
+private data class BodyLine(val key: String, val label: String, val amount: Boolean, val text: (Double) -> String)
 
 private val BODY_LINES = listOf(
     BodyLine("steps", "Steps", amount = true) { count(it) },
@@ -272,6 +311,57 @@ private fun BodyCard(body: Body, open: (String) -> Unit) {
             }
         }
     }
+}
+
+// ---- screen time -------------------------------------------------------------------------------
+
+private val SCREEN_LINE = BodyLine("screen", "Screen time", amount = true, ::span)
+
+/**
+ * Each device's time a day over the month, with last week's average a day and total, then last
+ * week's top apps (with their device, when there are two) and sites. Sites are part of their
+ * browser's time, so they're listed, never added in.
+ */
+@Composable
+private fun ScreenCard(screen: Screen, open: (String) -> Unit) {
+    val p = colors
+    val days = screen.totals().size
+    if (days == 0) return
+    val tone = colorOf("xrnrule")
+    HubCard("Screen time", action = {
+        listOf("A day", "Week").forEach {
+            Text(it, Modifier.width(SCREEN_COLUMN), style = Type.tiny, color = p.muted, textAlign = TextAlign.End)
+        }
+    }) {
+        screen.devices.forEach { device ->
+            val week = device.weekMinutes()
+            Column(Modifier.padding(vertical = 5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(deviceName(device.device), Modifier.weight(1f), style = Type.small, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(span(week / WEEK_DAYS), Modifier.width(SCREEN_COLUMN), style = Type.small, color = p.muted, textAlign = TextAlign.End)
+                    Text(span(week), Modifier.width(SCREEN_COLUMN), style = Type.number, color = p.text, textAlign = TextAlign.End)
+                }
+                Spacer(Modifier.height(4.dp))
+                BodyStrip(SCREEN_LINE.copy(label = deviceName(device.device)), device.dayMinutes(days), tone, p.line) { i ->
+                    open(addDays(screen.first, i.toLong()))
+                }
+            }
+        }
+        val twoDevices = screen.devices.size > 1
+        ScreenList("Apps", screen.apps.map { ScreenRow(it.name, it.ms, deviceName(it.device).takeIf { twoDevices }) }, tone)
+        ScreenList("Sites", screen.sites.map { ScreenRow(it.host, it.ms) }, tone)
+    }
+}
+
+private class ScreenRow(val name: String, val ms: Long, val device: String? = null)
+
+/** A ranked list under its heading, each bar against the longest; nothing when it's empty. */
+@Composable
+private fun ScreenList(title: String, rows: List<ScreenRow>, tone: Color) {
+    if (rows.isEmpty()) return
+    val most = rows.maxOf { it.ms }.coerceAtLeast(1L).toDouble()
+    Text(title, Modifier.padding(top = 14.dp, bottom = 8.dp), style = Type.label, color = colors.muted)
+    RankList(rows.map { RankRow(it.name, span(it.ms / MINUTE_MS), it.ms / most, color = tone, note = it.device) })
 }
 
 @Composable
@@ -448,7 +538,8 @@ private fun agendaTime(start: String): String =
 private fun DaySheet(first: String, last: String, opened: String, close: () -> Unit) {
     var day by remember { mutableStateOf(opened) }
     val doc = rememberDoc<DayDoc>("api/day?date=$day")
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Open at full height or closed, never half way.
+    val sheet = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
     ModalBottomSheet({ close() }, sheetState = sheet, containerColor = colors.surface) {
         DayContent(day, first, last, doc.value?.takeIf { it.day == day }, doc.failed) { day = it }
     }
@@ -544,6 +635,7 @@ internal fun ReviewBody(
         item { YearCard(data, openDay) }
         item { HabitsCard(data) }
         data.health?.let { body -> item { BodyCard(body, openDay) } }
+        data.screen?.let { screen -> item { ScreenCard(screen, openDay) } }
         data.hours?.let { hours -> item { HoursCard(hours) } }
         item { TemptationsCard(data.temptations) }
     }

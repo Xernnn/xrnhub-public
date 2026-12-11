@@ -5,16 +5,22 @@ import com.xern.xrnhub.data.AppsDoc
 import com.xern.xrnhub.data.Fact
 import com.xern.xrnhub.data.HubApp
 import com.xern.xrnhub.data.Installed
+import com.xern.xrnhub.data.LaptopVersion
+import com.xern.xrnhub.data.PartVersion
 import com.xern.xrnhub.data.Release
+import com.xern.xrnhub.data.Repo
 import com.xern.xrnhub.data.appsInOrder
 import com.xern.xrnhub.data.compareVersions
 import com.xern.xrnhub.data.docJson
 import com.xern.xrnhub.data.factsOf
 import com.xern.xrnhub.data.holdsWords
+import com.xern.xrnhub.data.laptopWords
 import com.xern.xrnhub.data.newerRelease
+import com.xern.xrnhub.data.otherReleases
 import com.xern.xrnhub.data.releaseWords
 import com.xern.xrnhub.data.serviceWords
 import com.xern.xrnhub.data.updateWords
+import com.xern.xrnhub.data.versionWords
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,7 +38,7 @@ class AppsTest {
     @Test fun the_hubs_answer_reads_in_full() {
         val doc = fixture()
         assertTrue(doc.owner)
-        assertEquals(19, doc.apps.size)
+        assertEquals(23, doc.apps.size)
         assertEquals(listOf("time", "life", "focus", "play", "server"), doc.groups.map { it.id })
         val rule = doc.apps.first { it.name == "xrnrule" }
         assertEquals("com.xern.xrnrule", rule.packageName)
@@ -43,8 +49,16 @@ class AppsTest {
         assertTrue(doc.apps.first { it.name == "xrnhome" }.isPublic)
         assertTrue(rule.isPublic)
         assertFalse(doc.apps.first { it.name == "xrnhub" }.isPublic)
-        assertEquals("check-ins", doc.apps.first { it.name == "xrnloops" }.unit)
+        assertEquals("check-ins", doc.apps.first { it.name == "xrnloop" }.unit)
         assertNull(doc.apps.first { it.name == "xrnsoc" }.packageName)
+        assertEquals(listOf(PartVersion("Phone", "0.7.0"), PartVersion("Browser", "2.3.10")), rule.versions)
+        assertEquals(listOf(Repo(null, "xrnrule", "https://github.com/Xernnn/xrnrule")), rule.repos)
+        val cal = doc.apps.first { it.name == "xrncal" }
+        assertEquals(listOf("Phone", "Laptop", "Server"), cal.runs)
+        assertEquals("com.xern.xrncal", cal.packageName)
+        assertEquals(listOf("xrncal-android", "xrncal-desktop"), cal.repos.map { it.repo })
+        // Every app but home-server, which is notes and scripts, has a version.
+        assertEquals(listOf("home-server"), doc.apps.filter { it.versions.isEmpty() }.map { it.name })
     }
 
     @Test fun the_manifest_names_every_package_the_hub_lists() {
@@ -95,20 +109,33 @@ class AppsTest {
 
     @Test fun facts_read_like_the_web_page() {
         val loops = HubApp(
-            "xrnloops", service = "xrnloops", packageName = "com.xern.xrnloops", up = true, since = now - 3 * 86400,
+            "xrnloop", service = "xrnloop", packageName = "com.xern.xrnloop", up = true, since = now - 3 * 86400,
             records = 812, unit = "check-ins", week = 54, lastIn = now - 300,
         )
         assertEquals(
             listOf(
-                Fact("Server", "xrnloops · Up · 3 days", dot = true, logo = "xrnloops"),
+                Fact("Server", "xrnloop · Up · 3 days", dot = true, logo = "xrnloop"),
                 Fact("Holds", "812 check-ins · 54 this week"),
                 Fact("Last sync", "5m ago"),
+                Fact("Version", "2.3.9"),
                 Fact("On this phone", "2.3.3"),
             ),
-            factsOf(loops, Installed("2.3.3", 20303), now),
+            factsOf(loops.copy(versions = listOf(PartVersion(null, "2.3.9"))), Installed("2.3.3", 20303), now),
         )
         assertEquals("Not installed", factsOf(loops, null, now).last().value)
         assertEquals(emptyList<Fact>(), factsOf(HubApp("xrnsoc"), null, now))
+    }
+
+    @Test fun the_laptop_says_what_it_has_installed_as_the_web_page_does() {
+        val mail = fixture().apps.first { it.name == "xrnmail" }
+        assertEquals(LaptopVersion("1.0.0", listOf("0.9.9"), 1795626000.0), mail.laptop)
+        val facts = factsOf(mail, Installed("0.1.0", 1), now)
+        assertEquals(listOf(Fact("On the laptop", "1.0.0 · running 0.9.9"), Fact("On this phone", "0.1.0")), facts.takeLast(2))
+        assertEquals("1.3.0", laptopWords(LaptopVersion("1.3.0")))
+        assertEquals("running 1.1.2", laptopWords(LaptopVersion(null, listOf("1.1.2"))))
+        assertNull(laptopWords(LaptopVersion()))
+        assertNull(fixture().apps.first { it.name == "xrnloop" }.laptop)
+        assertTrue(factsOf(fixture().apps.first { it.name == "xrnloop" }, null, now).none { it.label == "On the laptop" })
     }
 
     @Test fun the_server_fact_names_the_service_the_app_talks_to() {
@@ -138,6 +165,28 @@ class AppsTest {
         val server = HubApp("home-server", backup = now - 4 * 86400)
         assertEquals(Fact("Last backup", "4 days ago", bad = true), factsOf(server, null, now).single())
         assertFalse(factsOf(server.copy(backup = now - 3600), null, now).single().bad)
+    }
+
+    @Test fun a_version_is_the_apps_one_number_or_each_places() {
+        assertEquals("1.3.1", versionWords(listOf(PartVersion(null, "1.3.1"))))
+        assertEquals("Phone 1.0.0 · Laptop 1.2.0", versionWords(listOf(PartVersion("Phone", "1.0.0"), PartVersion("Laptop", "1.2.0"))))
+    }
+
+    @Test fun a_release_shows_only_where_it_isnt_the_repos_version() {
+        val rule = HubApp(
+            "xrnrule", versions = listOf(PartVersion("Phone", "0.7.0"), PartVersion("Browser", "2.3.10")),
+            released = listOf(Release("phone", "0.2.23", 23), Release("extension", "2.3.10")),
+        )
+        // The phone app's 0.7.0 isn't out yet; the extension the server hands out is the repo's.
+        assertEquals(listOf(Release("phone", "0.2.23", 23)), otherReleases(rule))
+        assertEquals(
+            listOf(Fact("Version", "Phone 0.7.0 · Browser 2.3.10"), Fact("Released", "Phone app 0.2.23")),
+            factsOf(rule, null, now),
+        )
+        val home = HubApp("xrnhome", versions = listOf(PartVersion(null, "1.3")), released = listOf(Release("phone", "1.3.0", 12)))
+        assertEquals(listOf(Fact("Version", "1.3")), factsOf(home, null, now))
+        // A hub from before versions: every release, as it was.
+        assertEquals(listOf(Fact("Released", "Phone app 1.3.0")), factsOf(home.copy(versions = emptyList()), null, now))
     }
 
     @Test fun releases_are_named_by_kind() {

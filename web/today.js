@@ -92,7 +92,7 @@ function habitActions(rows) {
 }
 
 function habitsCard() {
-  const rows = pickedDoc().habits.items;
+  const { items: rows, writeTo } = pickedDoc().habits;
   if (!rows.length) {
     return card("Habits", null, h("p", { class: "empty" }, "No habits yet"));
   }
@@ -113,6 +113,7 @@ function habitsCard() {
     chrome();
   };
   state.grid = habitGrid(rows, state.picked, {
+    writeTo,
     locks: locks(),
     keys: matchMedia("(hover: hover)").matches,
     onChange() {
@@ -182,6 +183,8 @@ function budgetTile(m) {
     figure(money(b.todayCents, cur), "today"),
     b.perDayCents != null && b.leftCents > 0 && figure(money(b.perDayCents, cur), "a day"),
     b.outsideCents > 0 && figure(money(b.outsideCents, cur), "outside"),
+    // xrnwal's rollover: what earlier months left (+) or overspent (−), already in the budget.
+    b.carriedCents ? figure(`${b.carriedCents < 0 ? "−" : "+"}${money(Math.abs(b.carriedCents), cur)}`, "carried") : null,
   ];
   if (b.cents == null) {
     return tile({
@@ -358,14 +361,18 @@ function dayCard() {
 
 // ---- screen ------------------------------------------------------------------------------------
 
+/** A limit's minutes left, or its opens left when it counts only opens; out once either is gone (I52). */
 function limitRow(block) {
-  const left = Math.max(block.limitMs - block.usedMs, 0);
-  const used = block.limitMs ? Math.min(block.usedMs / block.limitMs, 1) : 0;
-  const tone = left === 0 ? "out" : used > 0.75 ? "low" : "";
+  const byOpens = !(block.limitMs > 0);
+  const limit = byOpens ? block.opensLimit : block.limitMs;
+  const left = Math.max(limit - (byOpens ? block.opens : block.usedMs), 0);
+  const out = left === 0 || (block.opensLimit > 0 && block.opens >= block.opensLimit);
+  const used = out ? 1 : 1 - left / limit;
+  const tone = out ? "out" : used > 0.75 ? "low" : "";
   return h("div", { class: `limit ${tone}` },
     h("span", { class: "grow clip" }, block.name),
-    h("b", null, left === 0 ? "Out" : span(left / 60000)),
-    h("span", { class: "sub" }, `/ ${span(block.limitMs / 60000)}`),
+    h("b", null, out ? "Out" : byOpens ? String(left) : span(left / 60000)),
+    h("span", { class: "sub" }, byOpens ? `/ ${limit} opens` : `/ ${span(limit / 60000)}`),
     h("div", { class: "meter" }, h("i", { style: { width: `${used * 100}%` } })));
 }
 
@@ -381,7 +388,7 @@ function gateRow(block) {
 
 function screenCard() {
   const { items, hits } = state.today.blocks;
-  const limits = items.filter((b) => b.limitMs > 0 && b.state !== "off");
+  const limits = items.filter((b) => (b.limitMs > 0 || b.opensLimit > 0) && b.state !== "off");
   const gates = items.filter((b) => b.needs.length > 0 && b.state !== "off");
   if (!limits.length && !gates.length) return null;
   return card("Screen", hits > 0 && h("span", { class: "side" }, `${hits} stopped`),

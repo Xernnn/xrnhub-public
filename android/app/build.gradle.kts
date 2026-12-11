@@ -17,14 +17,17 @@ fun filled(name: String): String = (findProperty(name) ?: machine.getProperty(na
 
 android {
     namespace = "com.xern.xrnhub"
-    compileSdk = 35
+    // Compose 1.13 asks for 37.1 or later.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.xern.xrnhub"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 14
-        versionName = "0.3.2"
+        targetSdk = 37
+        versionCode = 25
+        versionName = "1.6.0"
         buildConfigField("String", "DEFAULT_ADDRESS", "\"${filled("hub.address")}\"")
         buildConfigField("String", "DEFAULT_USER", "\"${filled("hub.user")}\"")
     }
@@ -37,6 +40,10 @@ android {
             // The same key as the debug build, so this updates an installed copy and keeps its data.
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     buildFeatures {
@@ -62,4 +69,13 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
+    // Android itself off a phone: the apps' search providers and the intents that open a result.
+    testImplementation(libs.robolectric)
+}
+
+// The ranking's cases are the server's own (data/Find.kt is a port of its find.py).
+tasks.withType<Test>().configureEach {
+    val cases = rootProject.file("../tests/search_cases.json")
+    inputs.file(cases).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("xrnhub.searchCases", cases.absolutePath)
 }

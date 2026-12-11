@@ -3,7 +3,12 @@ package com.xern.xrnhub
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import com.xern.xrnhub.data.Hub
+import com.xern.xrnhub.data.NotForDevice
 import com.xern.xrnhub.data.NotOwner
+import com.xern.xrnhub.data.Session
+import com.xern.xrnhub.data.WrongDeviceLogin
+import com.xern.xrnhub.data.checkDeviceLogin
+import com.xern.xrnhub.data.deviceLogin
 import com.xern.xrnhub.data.Refused
 import com.xern.xrnhub.data.SignedOut
 import com.xern.xrnhub.data.TooSoon
@@ -95,9 +100,9 @@ class HubTest {
 
     @Test fun a_restart_posts_its_json() {
         reply = { it.answer(200, """{"ok":true,"said":""}""") }
-        Hub(address, "tok").post("api/server/restart", """{"service":"xrnloops"}""")
+        Hub(address, "tok").post("api/server/restart", """{"service":"xrnloop"}""")
         assertEquals("POST", seen.get()?.requestMethod)
-        assertEquals("""{"service":"xrnloops"}""", bodies.get())
+        assertEquals("""{"service":"xrnloop"}""", bodies.get())
         assertEquals("application/json", header("Content-Type"))
     }
 
@@ -192,5 +197,48 @@ class HubTest {
     @Test fun only_a_debug_build_may_use_its_own_loopback() {
         assertEquals("http://127.0.0.1:15238/xrnhub", normalAddress("http://127.0.0.1:15238/xrnhub", allowLoopback = true))
         assertFalse(normalAddress("https://127.0.0.1/xrnhub").isNullOrEmpty())
+    }
+
+    // ---- device logins (home-server docs/device-tokens.md, phase 2) -----------------------------
+
+    private val token = "xrndev_1a2b3c4d_" + "s3cr3t".repeat(7)
+
+    @Test fun a_device_login_goes_as_bearer_on_every_request_and_never_with_the_cookie() {
+        val hub = Hub(address, "old.cookie", token)
+        hub.get("api/apps")
+        assertEquals("Bearer $token", header("Authorization"))
+        assertNull(header("Cookie"))
+        hub.post("api/server/restart", """{"service":"xrnloop"}""")
+        assertEquals("Bearer $token", header("Authorization"))
+        assertNull(header("Cookie"))
+        // Without one, the session as before.
+        Hub(address, "abc.def").get("api/apps")
+        assertNull(header("Authorization"))
+        assertEquals("xrn_session=abc.def", header("Cookie"))
+    }
+
+    @Test fun a_403_to_a_device_login_says_it_doesnt_reach_the_hub_and_a_401_says_sign_in_again() {
+        reply = { it.answer(403, "not for this service") }
+        assertEquals("Not allowed for this device", assertThrows(NotForDevice::class.java) { Hub(address, "", token).get("api/apps") }.message)
+        assertEquals("Owner only", assertThrows(NotOwner::class.java) { Hub(address, "abc.def").get("api/server/now") }.message)
+        reply = { it.answer(401, "login required") }
+        assertEquals("Sign in again", assertThrows(SignedOut::class.java) { Hub(address, "", token).get("api/apps") }.message)
+        assertEquals("Wrong device login", assertThrows(WrongDeviceLogin::class.java) { checkDeviceLogin(address, token) }.message)
+        reply = { it.answer(200, "{}") }
+        checkDeviceLogin(address, token)
+        assertEquals("/xrnhub/api/apps", seen.get()?.requestURI?.path)
+    }
+
+    @Test fun only_a_device_token_pasted_counts_as_a_device_login() {
+        assertEquals(token, deviceLogin("  $token\n"))
+        assertNull(deviceLogin("xrnhub_1a2b3c4d_readonly")) // a read-only API token is not one
+        assertNull(deviceLogin("open sesame"))
+        assertNull(deviceLogin("xrndev_"))
+    }
+
+    @Test fun a_device_login_is_never_renewed() {
+        val week = 8 * 86_400_000L
+        assertTrue(Session("a", "alex", "c", 0).isOld(week))
+        assertFalse(Session("a", "alex", "", 0, token).isOld(week))
     }
 }

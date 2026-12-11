@@ -4,7 +4,7 @@
 
 /**
  * The sidebar, top to bottom. Pages with the same `view` share one page load: Server, Today,
- * Review and Apps are the hub's own tabs, so switching between them changes the hub's #hash and
+ * Review, Apps and Search are the hub's own tabs, so switching between them changes the hub's #hash and
  * keeps everything else it has open. `service` is the name the hub's /api/services gives the page's
  * server, so the sidebar can say when it is down.
  */
@@ -13,12 +13,15 @@ const PAGES = [
   { id: 'today', label: 'Today', group: 'hub', view: 'hub', path: '/xrnhub/', hash: 'today', icon: 'today' },
   { id: 'review', label: 'Review', group: 'hub', view: 'hub', path: '/xrnhub/', hash: 'review', icon: 'review' },
   { id: 'apps', label: 'Apps', group: 'hub', view: 'hub', path: '/xrnhub/', hash: 'apps', icon: 'apps' },
-  { id: 'habits', label: 'Habits', group: 'apps', view: 'habits', path: '/xrnloops/', service: 'xrnloops', icon: 'xrnloops.svg' },
+  { id: 'search', label: 'Search', group: 'hub', view: 'hub', path: '/xrnhub/', hash: 'search', icon: 'search', key: 'Ctrl+K' },
+  { id: 'habits', label: 'Habits', group: 'apps', view: 'habits', path: '/xrnloop/', service: 'xrnloop', icon: 'xrnloop.svg' },
   { id: 'blocks', label: 'Blocks', group: 'apps', view: 'blocks', path: '/xrnrule/', service: 'xrnrule', icon: 'xrnrule.svg' },
   { id: 'home', label: 'Home', group: 'apps', view: 'home', path: '/xrnhome/', service: 'xrnhome', icon: 'xrnhome.svg' },
-  { id: 'insta', label: 'Insta', group: 'apps', view: 'insta', path: '/xrninsta/', service: 'xrninsta', icon: 'xrninsta.svg' },
+  { id: 'insta', label: 'Insta', group: 'apps', view: 'insta', path: '/xrnins/', service: 'xrnins', icon: 'xrnins.svg' },
   { id: 'photos', label: 'Photos', group: 'apps', view: 'photos', path: '/xrnimg/', service: 'xrnimg', icon: 'xrnimg.svg' },
-  { id: 'notes', label: 'Notes', group: 'apps', view: 'notes', path: '/xrnnote/', service: 'xrnnote', icon: 'xrnnote.svg' }
+  { id: 'notes', label: 'Notes', group: 'apps', view: 'notes', path: '/xrnnote/', service: 'xrnnote', icon: 'xrnnote.svg' },
+  { id: 'documents', label: 'Documents', group: 'apps', view: 'documents', path: '/xrndocs/', service: 'xrndocs', icon: 'xrndocs.svg' },
+  { id: 'cards', label: 'Cards', group: 'apps', view: 'cards', path: '/xrncards/', service: 'xrncards', icon: 'xrncards.svg' }
 ]
 // Radicale's own page (/.web/) isn't here: it only makes and renames calendars, which xrncal does,
 // and it asks for the calendar password every time, in a look of its own.
@@ -27,13 +30,16 @@ const PAGES = [
 // switched on Today's cards now), which a profile can still name as its last page.
 const MOVED = { nudges: 'today' }
 
+// Ctrl+1 to Ctrl+9, for the pages without a key of their own: the digits were learnt before Search came.
+const NUMBERED = PAGES.filter(page => !page.key).slice(0, 9)
 const HUB_TABS = new Set(PAGES.filter(page => page.view === 'hub').map(page => page.hash))
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 // The sync password's services, by the realm each names when it asks for a password. XrnTube and
 // Radicale take the calendar password instead.
-const SYNC_REALMS = new Set(['xrnhub', 'xrnloops', 'xrnrule', 'xrnwal', 'xrnhome', 'xrninsta', 'xrnimg', 'xrnnote'])
+const SYNC_REALMS = new Set(['xrnhub', 'xrnloop', 'xrnrule', 'xrnwal', 'xrnhome', 'xrnins', 'xrnimg', 'xrnnote', 'xrndocs', 'xrncards'])
 const PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
 const OUTSIDE_GAP_MS = 1000
+const MAX_OPEN = 4096
 const REFUSED_WITHIN_MS = 10_000
 
 /**
@@ -57,8 +63,40 @@ const PAGE_CSS = [
   '::-webkit-scrollbar-button, ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { display: none; background: transparent; }'
 ].join(' ')
 
+/**
+ * Run in a page: whether it holds something it hasn't saved, asked as Chromium asks before unloading
+ * one, so the page needs nothing of its own for this window.
+ */
+const HOLDS = `(() => {
+  const event = document.createEvent('BeforeUnloadEvent')
+  event.initEvent('beforeunload', false, true)
+  dispatchEvent(event)
+  return event.defaultPrevented || event.returnValue !== ''
+})()`
+
+/** The question before a page with something unsaved goes away: the buttons' order is leaveQuestion's and `LEAVE`. */
+const LEAVE = 1
+function leaveQuestion(label) {
+  return { type: 'warning', message: `${label}: not saved`, buttons: ['Stay', 'Leave'], defaultId: 0, cancelId: 0, noLink: true }
+}
+
 function pageById(id) {
   return PAGES.find(page => page.id === id) || null
+}
+
+/** The key that shows a page, as its tooltip says it, or null. */
+function keyOf(page) {
+  const index = NUMBERED.indexOf(page)
+  return page.key ?? (index < 0 ? null : `Ctrl+${index + 1}`)
+}
+
+/**
+ * The page Ctrl and [key] show when pressed in the view [from] (null: the sidebar), or null. The hub's
+ * own page has a Ctrl+K itself, which also selects what was typed before, so there it is left to it.
+ */
+function pageForKey(key, from) {
+  if (/^[1-9]$/.test(key)) return NUMBERED[Number(key) - 1]?.id ?? null
+  return key === 'k' && from !== 'hub' ? 'search' : null
 }
 
 /** A page's id as it is now, for one kept from before (the last page, `--page=`): null if none. */
@@ -143,10 +181,14 @@ function route(url, origin, view) {
   return { action: 'block' }
 }
 
-/** Only web and mail addresses are handed to the system; anything else could run a program. */
+/**
+ * Only web and mail addresses are handed to the system, and the links of the two apps on this laptop
+ * that search results open in, which only ever show something (docs/search.md). Anything else could
+ * run a program.
+ */
 function opensOutside(url) {
   const parsed = parse(url)
-  return !!parsed && ['https:', 'http:', 'mailto:'].includes(parsed.protocol)
+  return !!parsed && ['https:', 'http:', 'mailto:', 'xrncal:', 'xrnmail:'].includes(parsed.protocol)
 }
 
 /**
@@ -169,7 +211,7 @@ class OutsideGate {
 
 /**
  * Whether a page has just signed out because the user asked: the hub's Sign out sends
- * DELETE /xrnhub/api/session, xrnloops' /xrnloops/api/session and xrnrule's /xrnrule/session. Those
+ * DELETE /xrnhub/api/session, xrnloop's /xrnloop/api/session and xrnrule's /xrnrule/session. Those
  * pages also sign themselves out when the server refuses their session, and the kept password should
  * mend that, so a sign-out right after one of the page's own requests was refused doesn't count.
  * `view` tells pages apart (their webContents id).
@@ -259,6 +301,21 @@ function takesPage(panel) {
   return panel === null || panel === 'settings'
 }
 
+// A page in the background this long is closed, to be loaded again where it was when it's next
+// shown: every page stayed loaded once opened, some 384 MB with eight. The hub's never is: the
+// window's sign-in and status go through it.
+const IDLE_CLOSE_MS = 30 * 60_000
+
+/** The views to close: not the hub's, not the one in front, and left at least IDLE_CLOSE_MS ago. */
+function idleViews(views, front, now) {
+  const idle = []
+  for (const [name, entry] of views) {
+    if (name === 'hub' || name === front || entry.leftAt == null) continue
+    if (now - entry.leftAt >= IDLE_CLOSE_MS) idle.push(name)
+  }
+  return idle
+}
+
 /** The page asked for on the command line (`--page=today`), if it is one. */
 function pageFromArgs(argv) {
   for (const arg of argv) {
@@ -268,8 +325,28 @@ function pageFromArgs(argv) {
   return null
 }
 
+/**
+ * What `--open=/xrnimg/#search/beach` asks for: {page, url}, or null. Only one of the window's own
+ * pages, at its own path with a #hash: whoever starts the app could otherwise have it load any address
+ * of the server, signed in.
+ */
+function openFromArgs(argv, origin) {
+  for (const arg of argv) {
+    const found = /^--open=(\/[^/\\].*)$/.exec(arg)
+    if (!found || !origin || found[1].length > MAX_OPEN) continue
+    const parsed = parse(origin + found[1])
+    if (!parsed || parsed.origin !== origin || parsed.search || !PAGES.some(page => page.path === parsed.pathname)) continue
+    return { page: pageFor(parsed.href, origin, null), url: parsed.href }
+  }
+  return null
+}
+
 module.exports = {
+  HOLDS,
   HUB_CSS,
+  IDLE_CLOSE_MS,
+  LEAVE,
+  NUMBERED,
   OUTSIDE_GAP_MS,
   OutsideGate,
   PAGE_CSS,
@@ -279,11 +356,16 @@ module.exports = {
   allowedPermission,
   answersLogin,
   currentId,
+  idleViews,
+  keyOf,
+  leaveQuestion,
   loginGroup,
   normaliseAddress,
+  openFromArgs,
   opensOutside,
   pageById,
   pageFor,
+  pageForKey,
   pageFromArgs,
   pageUrl,
   readStatus,
