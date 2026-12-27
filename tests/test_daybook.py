@@ -220,6 +220,17 @@ class BlocksAsXrnruleHoldsThem(BlockCase):
         self.assertEqual(self.state(self.used(30 * self.MIN, pause=self.PAUSE), {**b, "enforcementTier": "HARDCORE"}), "blocked")
         self.assertEqual(self.state({"overrides": grant}, self.block()), "blocked")
 
+    def test_minutes_bought_past_a_per_device_block_are_kept_by_device(self):
+        # xrnrule 0.16 keeps them apart, so buying on the phone doesn't throw away the laptop's.
+        b = self.block(mode="ALLOWANCE", dailyAllowanceMs=30 * self.MIN, perDevice=True)
+        def grant(device, ago):
+            return {"blockId": "b", "startedAtWall": self.WALL - ago * self.MIN, "durationMs": 10 * self.MIN, "deviceId": device}
+        mine = {"b@phone": grant("phone", 20), "b@laptop": grant("laptop", 1)}
+        self.assertEqual(self.state(self.used(30 * self.MIN, deviceOverrides=mine), b), "open")
+        self.assertEqual(self.state(self.used(30 * self.MIN, deviceOverrides={"b@phone": mine["b@phone"]}), b), "blocked", "run out")
+        other = {"c@laptop": {**grant("laptop", 1), "blockId": "c"}}
+        self.assertEqual(self.state(self.used(30 * self.MIN, deviceOverrides=other), b), "blocked", "another block's")
+
     def test_a_forced_break_in_a_row_holds_until_it_ends(self):
         b = self.block(mode="ALLOWANCE", dailyAllowanceMs=60 * self.MIN, sessionMs=20 * self.MIN, sessionBreakMs=10 * self.MIN)
         resting = {"allowance": {"b": {"laptop": {"dayStartWall": self.TODAY, "ms": 20 * self.MIN,

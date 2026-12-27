@@ -419,7 +419,9 @@ def block_view(block, doc, now):
     if (block.get("enforcementTier") or "SOFT") != "SOFT" or mode == "LOCKDOWN" or locked or held:
         pause = 0
     schedule_on = schedule_active(block.get("schedule"), now)
-    bought = 0 if locked else ends(of("overrides"))  # I34, none while locked (I50)
+    # I34, none while locked (I50). A per-device block's are kept by device (I33): open while any runs.
+    by_device = [g for g in (doc.get("deviceOverrides") or {}).values() if isinstance(g, dict) and g.get("blockId") == block.get("id")]
+    bought = 0 if locked else max([ends(of("overrides")), *map(ends, by_device)])
     session = session_until(of("sessions"), now)
     # I64: a spent cap shuts its own targets, until what opens a used-up limit opens it.
     lifted = pause or (mode == "ALLOWANCE" and bought) or (limit_first and session is not None)

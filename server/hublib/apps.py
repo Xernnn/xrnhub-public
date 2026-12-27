@@ -92,7 +92,7 @@ APPS = (
     # The laptop daemon has no number of its own.
     App("xrnrule", "time",
         ("Phone", "Laptop", "Browser", "Server"), "xrnrule", True, "apps/xrnrule.svg", service="xrnrule",
-        holds="xrnrule", package="com.xern.xrnrule", web="/xrnrule/", version=(("Phone", "0.15.2"), ("Laptop", "0.16.1"), ("Browser", "2.5.2"))),
+        holds="xrnrule", package="com.xern.xrnrule", web="/xrnrule/", version=(("Phone", "0.16.0"), ("Laptop", "0.17.0"), ("Browser", "2.6.0"))),
     # Flashcards and their history, in place of Anki (10 Dec 2026), and courses (20 Dec 2026). xrnlrn was xrncards until
     # 2026-12-16, and installs as a new app: the old one stays on the phone until the new one has
     # synced, so its card falls back to it. old_package goes once it's removed.

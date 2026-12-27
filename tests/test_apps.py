@@ -903,7 +903,7 @@ class Endpoint(unittest.TestCase):
         self.assertEqual(by["xrnwal"]["records"], 1)
         self.assertIsNotNone(by["xrnwal"]["lastIn"])
         self.assertEqual([r["version"] for r in by["xrnrule"]["released"]], ["0.2.16", "2.3.6"])
-        self.assertEqual([(v["on"], v["version"]) for v in by["xrnrule"]["versions"]], [("Phone", "0.15.2"), ("Laptop", "0.16.1"), ("Browser", "2.5.2")])
+        self.assertEqual([(v["on"], v["version"]) for v in by["xrnrule"]["versions"]], [("Phone", "0.16.0"), ("Laptop", "0.17.0"), ("Browser", "2.6.0")])
         self.assertIsNone(by["xrnhub"]["records"])  # its own records belong to the apps that send them
 
     def test_a_second_account_sees_no_live_state(self):
