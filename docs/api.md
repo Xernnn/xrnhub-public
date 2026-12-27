@@ -5,7 +5,7 @@ answer is worked out when it's asked for, from the services' files, or for healt
 posts to the hub. It's meant for scripts, and later for an assistant.
 
 What's in it: habits (xrnloop), the calendar (Radicale), money (xrnwal), the home inventory
-(xrnhome), the song-of-the-day list (xrnins), blocks, what the devices logged and their screen
+(xrnhome), flashcards (xrnlrn), the song-of-the-day list (xrnins), blocks, what the devices logged and their screen
 time (xrnrule), what
 apps report to the hub, and health: steps, heart rate, sleep, weight, SpO2 and stress (xrnfit). What
 isn't: the bookmarks, open tabs and photo library themselves (xrnmark, xrnimg), which only
@@ -129,21 +129,30 @@ days at once.
 
 ### `GET /api/v1/money`
 
-The wallet's standing: accounts and their balances, net worth, categories, budgets, repeating bills
-and savings plans.
+The wallet's standing: accounts, people and holdings with their balances and values, net worth,
+categories, budgets, repeating bills and savings plans.
 
 ```json
 {"currency": "AUD", "monthStartsOn": 1,
- "netWorth": {"assetsCents": 520000, "debtsCents": -15000, "netCents": 505000},
+ "netWorth": {"assetsCents": 2523600, "debtsCents": -17400, "netCents": 2506200,
+              "byKind": {"accounts": 105000, "people": 1200, "shares": 114400, "crypto": 120000, "super": 2165600,
+                         "property": 0, "vehicle": 0, "other": 0}},
  "accounts": [{"id": 1, "name": "Everyday", "kind": "savings", "currency": "AUD", "balanceCents": 120000,
                "balanceBaseCents": 120000, "inNetWorth": true, "archived": false, "note": ""}],
+ "people": [{"id": 3018700800000, "name": "Sam", "currency": "AUD", "balanceCents": -2400, "balanceBaseCents": -2400,
+             "inNetWorth": true, "archived": false, "note": ""}],
+ "owed": {"toYouCents": 3600, "byYouCents": -2400},
+ "holdings": [{"id": 3228364800001, "name": "Index fund", "kind": "shares", "symbol": "VAS.AX", "units": 11,
+               "price": 104.0, "priceDay": "2026-11-19", "valuedOn": null, "currency": "AUD", "valueCents": 114400,
+               "valueBaseCents": 114400, "costCents": 110100, "gainBaseCents": 4300, "inNetWorth": true,
+               "archived": false, "note": ""}],
  "categories": [{"id": 11, "name": "Coffee", "type": "expense", "parent": "Food", "active": true}],
  "budgets": [{"category": null, "amountCents": 150000}, {"category": "Coffee", "amountCents": 3000}],
  "recurring": [{"type": "expense", "amountCents": 2000, "currency": "AUD", "category": "Rent", "account": "Everyday",
                 "note": "", "starts": "2026-01-05", "repeats": {"kind": "MONTHLY", "value": 5, "every": 1},
                 "times": null, "made": 3}],
  "savings": [{"id": 1, "name": "Trip", "targetCents": 200000, "currency": "AUD", "savedCents": 2500, "account": "Everyday", "note": ""}],
- "ledgers": [{"id": 1, "name": "Daily"}],
+ "ledgers": [{"id": 1, "name": "Daily", "archived": false}, {"id": 2, "name": "2019", "archived": true}],
  "rates": {"VND": 0.00006}}
 ```
 
@@ -154,31 +163,71 @@ and savings plans.
   currencies differ.
   Once an account's balance has been corrected in the app, it is the latest correction plus only
   the bills and deposits dated after it.
-- Net worth counts accounts marked to count, not archived. A credit account, or any below zero, is a
-  debt.
+- **People** (xrnwal's copy version 4) are names, accounts of kind 2 that nobody signs in to, listed
+  apart from `accounts`. A person's balance is what they owe you (above 0) or you owe them (below 0):
+  their shares of bills you paid, less bills they paid for you, with transfers to and from them
+  (settling up). `owed` adds up everyone not archived, in the base currency.
+- **Holdings**: `kind` is `shares` (shares and funds), `crypto`, `super`, `property`, `vehicle` or
+  `other`. Shares and crypto are priced: `units` is what the lots bought less what they sold up to
+  today, at the latest price the wallet's server fetched for `symbol` on or before today (`price`,
+  in `currency`, from `priceDay`); with no price yet the value is 0 and `priceDay` null. The others are
+  valued: the latest value typed in on or before today (`valuedOn`), and `units` is null.
+  `valueCents` is in `currency`, rounded to the cent (a half away from zero), and `valueBaseCents` at
+  today's rate. `costCents` is what the lots cost, in the holding's own currency (null without lots),
+  and `gainBaseCents` the value less that cost, both in the base currency.
+- Net worth counts accounts, people and holdings marked to count, not archived. A credit account,
+  or any below zero, is a debt. `byKind` splits it: the accounts you pay from, people, then each
+  kind of holding, every kind always there.
 - A budget with a null `category` is the whole month's. A month starts on `monthStartsOn`.
   `amountCents` is the amount set; what xrnwal's Rollover carries into a month isn't in it.
 - `recurring.times` is null for a bill that repeats for ever; `made` is how many have been entered.
+- `ledgers` are every ledger, each with `archived` (xrnwal's copy version 5; false in an older copy).
+  An archived ledger is kept for the record: its repeating bills aren't in `recurring`, and its bills
+  are left out of `/money/transactions` unless it is asked for, and out of search, Today, Review and
+  the budget. Balances and net worth still count them, as the wallet does: a bill is money that
+  moved, whatever its ledger.
 - `rates` turn one unit of each currency into the base currency.
 
-### `GET /api/v1/money/transactions?from=&to=`
+### `GET /api/v1/money/transactions?from=&to=&ledger=`
 
 Every expense, income and transfer in the range, oldest first; by default the last 30 days. There's
 no limit on the range: `from=2000-01-01` gets them all. `?id=` instead answers with one, whenever it
-was, or with none.
+was and whatever its ledger, or with none.
+
+Without `ledger`, an archived ledger's bills are left out. `ledger` is one ledger id from `/money`, or
+several with commas between (`ledger=1,3`), and lists exactly those ledgers' bills, archived or not.
 
 ```json
 {"from": "2026-10-17", "to": "2026-11-15", "currency": "AUD",
  "totals": {"expenseCents": 84250, "incomeCents": 500000},
  "transactions": [
   {"id": 2, "at": "2026-11-14T08:12:00+11:00", "type": "expense", "amountCents": 550, "currency": "AUD",
-   "baseCents": 550, "category": "Coffee", "parentCategory": "Food", "account": "Card", "ledger": "Daily",
-   "note": "flat white", "tags": ["work"], "inBudget": true, "repeating": false, "hasPhoto": false},
+   "baseCents": 550, "ownBaseCents": 550, "category": "Coffee", "parentCategory": "Food", "account": "Card",
+   "ledger": "Daily", "note": "flat white", "tags": ["work"], "inBudget": true, "repeating": false, "hasPhoto": false},
+  {"id": 3384576000000, "type": "expense", "amountCents": 10000, "baseCents": 10000, "ownBaseCents": 10000,
+   "category": "Groceries", "parts": [
+    {"categoryId": 2, "category": "Groceries", "parentCategory": "Food", "amountCents": 7000, "ownBaseCents": 7000},
+    {"categoryId": 3, "category": "Household", "parentCategory": null, "amountCents": 3000, "ownBaseCents": 3000}],
+   "…": "…"},
+  {"id": 3443097600000, "type": "expense", "amountCents": 9000, "baseCents": 9000, "ownBaseCents": 3000,
+   "category": "Eating out", "shares": [
+    {"personId": 3018700800000, "person": "Sam", "amountCents": 3000, "baseCents": 3000},
+    {"personId": 3018700800001, "person": "Kim", "amountCents": 3000, "baseCents": 3000}], "…": "…"},
   {"id": 3, "type": "transfer", "account": "Everyday", "toAccount": "Dong", "feeCents": 300,
    "toAmountCents": 170000000, "…": "…"}]}
 ```
 
-- `totals` are in the base currency, transfers left out.
+- `baseCents` is the whole bill in the base currency, at the rate it was saved with. `ownBaseCents`
+  (expenses and incomes) is your own part of it: the bill less what people owe you for it (`shares`),
+  converted once. A bill a person paid for you (its `account` is one of `people` on `/money`) is all
+  yours, and you owe it to them.
+- A split bill lists its `parts`, one per category: each part's amount in the bill's currency, and its
+  share of your own part in the base currency, the cents left over from sharing out going to the
+  parts with the largest remainders. `category` stays the bill's own, its largest part. A shared bill
+  lists its `shares`, what each person owes you for it. Neither is there on a bill without them. The
+  rule is xrnwal's (its `docs/cases/allocation.json`), the same on the phone and the laptop page.
+- `totals` are in the base currency, transfers left out, and count only your own part of each bill,
+  of the bills listed.
 - `toAmountCents` is what landed in an account of another currency, in that account's currency.
 - Photos stay on the server; `hasPhoto` says there is one.
 
@@ -189,14 +238,48 @@ Everything in xrnhome, by room and category.
 ```json
 {"items": [
   {"id": "…", "name": "Milk", "room": "food", "category": "Fridge", "quantity": 0, "unit": "bottle",
-   "openedPercent": null, "expires": null, "onShoppingList": true, "restocksItself": true, "note": "",
+   "openedPercent": null, "expires": null, "useBy": null, "onShoppingList": true, "restocksItself": true, "note": "",
    "created": "2026-01-01T00:00:00.000Z", "updated": "2026-11-14T08:00:00.000Z", "hasPhoto": true,
    "history": [{"date": "2026-11-14T08:00:00.000Z", "action": "Used 1 bottle", "quantityBefore": 1, "quantityAfter": 0}]}]}
 ```
 
+`expires` is the printed date. `useBy` is the day that counts, `YYYY-MM-DD`: the printed one, or the open
+one's (the day it was opened and the days it keeps) when that comes first.
+
 `onShoppingList` is the app's To buy: what was put on the list, and re-buy items that are low or
 whose stock has expired, leaving out what was snoozed for this trip. `created`, `updated` and history dates are as the app
 wrote them, in UTC.
+
+### `GET /api/v1/cards`
+
+xrnlrn's decks, by name, and what is left of today in each.
+
+```json
+{"day": "2026-12-11",
+ "decks": [{"id": "…", "name": "Languages", "cards": 45, "new": 5, "learning": 1, "due": 14},
+           {"id": "…", "name": "Languages::Japanese", "cards": 40, "new": 5, "learning": 1, "due": 12}]}
+```
+
+- A deck's figures have those of the decks under it, as in xrnlrn: add up only the topmost.
+- `day` is the day they are of: xrnlrn's days start at its own day start (3 by default) in the
+  owner's time zone. null with no decks.
+
+### `GET /api/v1/cards/days?from=&to=`
+
+What was answered day by day, oldest first. Without a range, the last 30 days.
+
+```json
+{"from": "2026-11-12", "to": "2026-12-11", "cards": 52,
+ "days": [{"day": "2026-12-11", "answered": 31, "new": 10, "again": 4, "minutes": 10.1, "dueLeft": 0, "newLeft": 0, "done": true, "rounds": 2}]}
+```
+
+- `done` is true once something was answered and nothing is left, over the decks that count.
+  `dueLeft` has the learning cards due before the day ends. A day on which nothing was due has
+  `answered`, `dueLeft` and `newLeft` at 0, and `done` false.
+- `cards` is how many there are in all, so a day with nothing due can be told from having no cards.
+- `rounds` is how many practice rounds of a course were gone through: a minute, a stage, a week's race.
+  They aren't in `answered`; a lesson's questions are.
+- Cards answered offline count once the phone has synced, on the day they were answered.
 
 ### `GET /api/v1/songs`
 
@@ -221,16 +304,23 @@ xrnrule's blocks: what each one covers, whether it's open now, today's use, and 
 ```json
 {"day": "2026-11-15", "blocks": [
   {"id": "…", "name": "Social", "enabled": true, "mode": "allowance", "state": "open",
-   "usedMs": 600000, "limitMs": 1800000, "opens": 2, "opensLimit": null, "until": null,
+   "usedMs": 600000, "limitMs": 1800000, "opens": 2, "opensLimit": null, "until": null, "watching": false,
+   "caps": [{"apps": [], "desktopApps": [], "sites": ["example.com"], "usedMs": 600000, "limitMs": 600000, "shut": true}],
    "apps": ["com.example.feed"], "sites": ["example.com"], "exceptSites": [], "desktopApps": [],
    "needs": [{"text": "Go to the gym", "habit": "…", "habitName": "Gym", "done": true}]}]}
 ```
 
 - `mode` is `habit`, `allowance`, `schedule` or `lockdown`; `state` is `open`, `blocked` or `off`.
   `until` is when what holds it or opens it now ends: an unlock, a break, a lockdown, a forced
-  break after time in a row, or bought minutes.
+  break after time in a row, or bought minutes. For a block turned off until a time it is that time;
+  `enabled` is true again once it has come.
+- `watching` is true for a block that only counts what it would have stopped; its `state` is `off`.
 - `usedMs` and `opens` are today's use of its limit, every device's together, or the most any one
   device used where each has its own; `limitMs` and `opensLimit` are null when it has none.
+- `limitMs` is today's limit: the weekday's own if it has one, less what a limit that gets shorter
+  each week has lost, and with half of what yesterday left where the block carries that over.
+- `caps` are limits for some of a block's targets within it. A `shut` one's targets are blocked while
+  the rest of an `open` block isn't.
 - This is a reading, as the hub's Today page and xrnrule's own status page show it, by the engine's
   rules. The devices' own engine decides what's actually blocked; a wait before an app opens is
   only on the device.
@@ -248,8 +338,11 @@ What the devices logged, oldest first; by default the last 7 days. xrnrule keeps
 ```
 
 `type` is `blocked` (something blocked was opened), `unlock`, `habit` (a habit done toward a block),
-`break` or `bought` (minutes bought with the sentence). `block` is null for a block that has since
-been deleted.
+`break`, `bought` (minutes bought with the sentence), `would` (something a block that only watches
+would have stopped) or `rule` (a block's rules were changed: `what` is `add`, `delete`, `off`, `on`,
+`watch`, `lock`, `unlock`, `ease` or `edit`, and `ms` how long it's off or locked for). `block` is
+null for a block that has since been deleted; a `rule` event's `name` still has what it was called.
+A kind the hub doesn't know yet is left out.
 
 ### `GET /api/v1/screen-time?from=&to=&device=`
 
@@ -355,6 +448,12 @@ there's no other copy (see "Sending health records" below).
   shared out by time. The phone's counter under its older
   names (`com.android.healthconnect.phone…`, before 2026-11-27) is `phone`, and a record sent under
   two names counts once.
+- **Never less than the watch says.** The watch lists a day's activity only after midnight (or when
+  it restarts), so until then the day's records are the phone's alone. xrnfit reads the watch's own
+  count of the day's steps so far every few minutes and sends it (`POST /api/health/live`, below), and
+  a day's `steps` is the higher of its records' total and that count: never the two added up, since
+  they count the same walking. The count has no time of day, so the buckets of `/steps` don't have
+  it. Once the watch's activity is in, its records hold those steps.
 - **Days** are on the server's clock. A reading belongs to the day it starts on, and a sleep to the
   day it ends on: Monday night's sleep is Tuesday's.
 - **Asleep** is every stage but `awake`: `light`, `deep`, `rem`, and `asleep` (a source that doesn't
@@ -373,11 +472,13 @@ Today at a glance.
  "spo2": {"at": "2026-11-15T04:12:00+11:00", "percent": 96},
  "stress": {"at": "2026-11-15T15:55:00+11:00", "level": 31},
  "held": {"steps": 2911, "heartRate": 86400, "sleep": 120, "weight": 40, "spo2": 3100, "stress": 2400,
-          "distance": 2600, "activeEnergy": 2600, "first": "2026-06-12", "last": "2026-11-15"}}
+          "distance": 2600, "activeEnergy": 2600, "first": "2026-06-12", "last": "2026-11-15"},
+ "goals": {"steps": 10000}}
 ```
 
 - `steps` is null before anything has come in today, and so are `distance` (metres) and
-  `activeEnergy` (kcal burnt moving, resting metabolism left out). All three are today's totals.
+  `activeEnergy` (kcal burnt moving, resting metabolism left out). All three are today's totals;
+  `steps` is never less than the watch's own count of today so far.
 - `sleep` is last night's: the longest that ends today, or yesterday's until today's lands. Null if neither.
 - `heartRate.latest` is the newest sample from any source. `resting` is the newest day's resting rate.
 - `weight` is the newest weighing. `impedance` is there when the scale measured one.
@@ -385,6 +486,9 @@ Today at a glance.
   stress score from 1 to 100. Null until one has come in.
 - `held` counts rows (each heart-rate, SpO2 or stress sample is one, and so is each steps, distance
   or active-energy record), and gives the first and last day with anything.
+- `goals` holds the goals xrnfit keeps on the phone and sends with `POST /api/health/goals
+  {"steps": N}` (the same logins as sending health records; a whole number from 1,000 to 100,000).
+  Empty until it has sent one. The laptop's bar colours today's steps by it, as the phone does.
 
 ### `GET /api/v1/health/days?from=&to=`
 
@@ -409,6 +513,8 @@ Day by day, every day in the range, empty ones too; by default the last 30, at m
 - `weightKg` is the day's last weighing.
 - `spo2` and `stress` are the lowest, mean and highest of the day's samples, whole numbers, or null
   when none came that day.
+- `steps` is never less than the watch's own count of the day (above); the count alone makes a day's
+  `steps` when no records came.
 - `distance` (metres) and `activeEnergy` (kcal) are the day's totals, whole numbers, counted as
   steps are; null when none came.
 
@@ -444,7 +550,8 @@ has the steps of whichever of the watch and the phone counted more in it.
 - Each bucket is `[start in epoch ms, steps]`, kept as numbers because a day by the minute is 1,440
   of them. Buckets with no steps are left out.
 - A record longer than a minute (an old export's hour) is shared out over the buckets it covers by
-  how much of it falls in each. A day's buckets add up to its `steps` in `/days`.
+  how much of it falls in each. A day's buckets add up to its `steps` in `/days`, except while the
+  watch's own count of the day is more than its records: the rest has no time of day to go in.
 - At most 10,000 buckets at once (days × buckets a day): a week by the minute, or 56 days by the
   half hour, fits.
 
@@ -523,6 +630,25 @@ sync password, a device token made for `xrnhub`, or the page's sign-in cookie, a
 - One bad record refuses the batch with a 400 that says why, and nothing lands. The answer is
   `{"upserted": 5, "deleted": 1}`, counting records; a delete of an id that isn't there counts 0.
 
+### The watch's count so far
+
+`POST /api/health/live` takes the same logins as `POST /api/health`, not a read-only token. xrnfit
+sends the watch's own count of a day's steps so far, read off the watch every few minutes:
+
+```json
+{"day": "2026-11-15", "steps": 6120, "at": 1794700000000}
+```
+
+- `day` is a day as `2026-11-15`, at most 2 days either side of the server's today. `steps` is a
+  whole number from 0 to 100,000, and `at` (when the watch said it) whole epoch milliseconds from
+  2000 to a day from now. Anything else is a 400 that says why, and keeps nothing.
+- The hub keeps the highest count sent for each day, with its `at`: a count only grows through a
+  day, so a lower one, sent late or again, changes nothing. Counts of days more than 14 days ago go
+  when a new one comes in; the watch's activity has long since come in for them.
+- The answer is `{"ok": true, "steps": 6120}`, the day's count now kept.
+- It isn't a health record: it isn't in `held` or the export, and it raises only a day's `steps`
+  (see "Never less than the watch says" above).
+
 ### Exporting health
 
 Not part of `/api/v1` either: the whole history goes to the server's owner alone. On the server,
@@ -560,10 +686,12 @@ Services pages draw as xrnfit's row, since xrnfit has no service to list among `
   sample from any day. Times inside are epoch milliseconds, and each figure is null until one is in.
 - It's kept for a minute, and a batch to `/api/health` drops it.
 
-### xrnfit's releases
+### xrnfit's, xrntool's, xrnwea's and xrnpi's releases
 
-Not part of the read-only API either: xrnfit updates itself from the hub, as the hub's phone app
-updates the keyboard. Its `scripts/release.py` puts the APK and an `app.json` naming it in the hub's
+Not part of the read-only API either: the apps update themselves from the hub, as the hub's phone
+app updates the keyboard. xrntool's and xrnwea's are the same at `/api/xrntool/update` and
+`/api/xrnwea/update`, from `<data>/update/<app>/`, and xrnpi's at `/api/xrnpi/update`, which the hub's phone app
+installs for it. xrnfit's `scripts/release.py` puts the APK and an `app.json` naming it in the hub's
 `<data>/update/xrnfit/`, and the phone reads them with the login it sends health with (the sync
 password, a device token made for `xrnhub`, or the sign-in cookie); a read-only token can't.
 
@@ -576,6 +704,138 @@ password, a device token made for `xrnhub`, or the sign-in cookie); a read-only 
 
 - `GET /api/xrnfit/update/<apk>` is that APK. `Range: bytes=N-`, with `If-Range: <ETag>`, gets the
   rest of a download that broke off (206). Only a plain file name in that folder is served.
+
+## Exchange rates
+
+### `GET /api/v1/rates`
+
+The newest day's rates, which xrnwal's server fetches once a day and keeps for every user. xrntool's
+converter reads them. `usd` is how much of each currency one US dollar buys; `day` is the day they
+are of (UTC), and `day` and `source` are null and `usd` empty before the first.
+
+```json
+{"day": "2026-12-19", "source": "made-up", "usd": {"USD": 1.0, "AUD": 1.5, "VND": 25000}}
+```
+
+## Weather
+
+The weather at the places each user keeps (`server/hublib/weather.py`). A place is a town or suburb from
+the place search, never a device's position: nothing here asks where anyone is. Two sources, both of
+which see the server's address and the place's coordinates or state, and no login or name:
+
+- **Open-Meteo** (open-meteo.com: free for non-commercial use, no key): five models' forecasts, which
+  `wx_blend.py` makes one of, the air quality, the waves and the sea's temperature, the days' highs and lows
+  since 2014 (once a year for each place, kept in `weather.sqlite`), and the place search.
+- **The Bureau of Meteorology's public files** (free for personal use, not to be passed on; whatever shows
+  them says "© Bureau of Meteorology"), for a place in Australia: its own forecast for the days it has
+  one, the nearest station's reading for now, the warnings in force, and the radar.
+
+The server reads them on its own, each when it is old (the models, air and the Bureau's forecast after an
+hour, the sea too, stations after 20 minutes, warnings after 10). One that can't be reached leaves its last answer
+standing for a while (`STALE_S`), then its part is left out or null.
+
+### `GET /api/v1/weather`
+
+The watch's place, which xrnfit picks and passes on to the watch.
+
+```json
+{"place": {"name": "Testville", "lat": 10.12, "lon": 20.46},
+ "fetched": "2027-01-15T19:00:00+11:00", "timezone": "Etc/GMT-11", "source": "Open-Meteo",
+ "now": {"at": "2027-01-15T19:00:00+11:00", "temp": 24.6, "feels": 26.1, "code": 2, "day": true,
+         "humidity": 61, "windKmh": 14.4, "windDir": 135, "uv": 7.9, "pressureHpa": 1012.3},
+ "hours": [{"at": "2027-01-15T19:00:00+11:00", "temp": 24.1, "code": 3, "rain": 10, "windKmh": 9.5, "windDir": 200}],
+ "days": [{"day": "2027-01-15", "max": 28.5, "min": 17.2, "code": 80, "rain": 55, "uv": 9.1,
+           "sunrise": "2027-01-15T05:01:00+11:00", "sunset": "2027-01-15T20:00:00+11:00"}]}
+```
+
+- `{"place": null}` before a place is picked, with nothing fetched.
+- `now` is null, and `hours` and `days` empty, when there's no forecast to give. Any figure no source
+  gives is null.
+- `hours` is 24 hours from this one, `days` 7 days from today, in the place's own time.
+- `code` is a WMO weather code (0 clear, 1–3 cloud, 45/48 fog, 51–57 drizzle, 61–67 rain, 71–77 snow,
+  80–82 showers, 85/86 snow showers, 95–99 thunderstorms). `rain` is the chance of rain in percent,
+  `windDir` degrees the wind comes from.
+
+### `GET /api/v1/forecast`
+
+Every place kept, the main one first, as xrnwea shows them:
+`{"version", "watch", "places", "settings", "notices"}`. `version` is the list's, for writing it;
+`watch` the id of the watch's place. Each place:
+
+- `id` ("lat,lon"), `name`, `lat`, `lon`, `area`, `country`, `timezone`, `fetched`, `sources`.
+- `now`: as above, with `dew`, `gustKmh`, `cloud`, and `station`, the name of the station that measured it
+  (null: worked out from the hours), and `mmSince9`, the rain in that station's gauge since nine in the morning.
+- `hours`: 48, each also with `feels`, `mm`, `gustKmh`, `uv`, `humidity`, `dew`, `cloud`, `pressureHpa` and `day`
+  (whether the sun is up).
+- `days`: 14, each also with `gustKmh`; `highs` and `lows`, the least and most any model gives; `mm`, the
+  blend's rain, and `mmRange`, from least to most; `words`, the Bureau's own; and `official`, whether the day
+  is the Bureau's (then `mmRange` is its range and `mm` null when it gives one). `usual` is the high and low the date
+  usually has, `[26.1, 19.4]`, over the years since 2014; null until it has been read.
+- `air`: `aqi` (the US scale), `pm25`, `pm10`. `radar`: the nearest one within 200 km, or null.
+- `sea`: at this hour, `waveM` (metres), `waveDir` (degrees they come from), `waveS` (seconds between them) and
+  `temp`. Null where there's no sea near.
+- `warnings`: those in force for the place's district, each `id`, `event`, `headline`, `text`, `severity`,
+  `sent`, `until`.
+- `official`: null outside Australia, else the Bureau's `name` for the place, the `station`, and whether its
+  `forecast` and `warnings` could be read. `"warnings": false` means nobody knows, not that there are none.
+
+The answer carries an `ETag`, the SHA-256 of its body as text, quoted. Sent back as `If-None-Match` it gets a 304 with
+no body while nothing has changed.
+
+`notices` are those to show now, each `id` (show it once), `kind` (`warning`, `rain`, `tomorrow`), `at` (ms),
+`title` and `text`. `settings` says which are wanted: `warnings` and `change` true or false, `rain` and
+`tomorrow` a time of day or null.
+
+### `GET /api/v1/forecast/detail?place=`
+
+One place kept, by its `id`, with what is too much to send for all of them each time: `{"id", "timezone",
+"fetched", "hours", "air", "sea", "models"}`. An `id` that isn't kept is a 400.
+
+- `hours`: columns, each a list with a figure for every hour from this one to the fortnight's last:
+  `{"from": "2027-01-15T19:00:00+11:00", "temp": [24.1, …], "rain": [10, …], …}`, the names as in
+  `/api/v1/forecast`. Null when there's no forecast to give.
+- `air`: the same for up to 5 days: `aqi`, and what it's made of (`pm25`, `pm10`, `no2`, `o3`, `so2`, `co`),
+  all on the US index's scale. Null when it can't be read.
+- `sea`: the same for up to 7 days, its four fields. Null where there's none.
+- `models`: what each says by itself, `{"id", "name", "temp", "mm", "windKmh"}`, columns that begin with
+  `hours` and are null past a model's end.
+
+### `PUT /api/weather/places`
+
+`{"places": [{"name", "lat", "lon", "area", "country"}], "notices": {…}}` with `If-Match: "<version>"` writes
+the whole list, at most 12; `notices` may hold only what changes, or be left out. It answers the list as
+kept, 412 when it has changed since (read it again), or 428 without `If-Match`. When the watch's place is
+taken off the list, the first takes its turn. The same logins as `POST /api/health`.
+
+### `GET /api/v1/weather/scores`
+
+How near each source came over the last 30 days: `{"names": {source: name}, "places": [{"id", "name",
+"station", "days", "sources": {source: {"1": {"high", "low", "wet", "days"}}}}]}`, for 1, 3, 5 and 7 days
+ahead. `high` and `low` are the average error in degrees at the nearest station, `wet` the percentage of
+days rightly called wet or dry. Each evening's word is kept as it stood. Nothing for places abroad,
+where no station is read.
+
+### `GET /api/v1/radar?lat=&lon=&km=`
+
+The last hour of the nearest radar, `km` (64, 128 or 256) from its middle to each side: `{"id", "name",
+"lat", "lon", "km", "layers": [name], "towns": [[name, lat, lon]], "frames": [{"at", "picture"}]}`, oldest
+first. `frames` is null when
+it can't be read, and `id` null when no radar is near. Each name is a 512 × 512 PNG at
+`/api/v1/radar/<name>`: the frames go on top of the layers.
+
+### `GET /api/v1/weather/places?q=`
+
+Places named like `q` (2 to 60 characters), at most 8, from Open-Meteo's place search:
+`{"places": [{"name": "Testville", "area": "North", "country": "Nowhere", "lat": 10.12, "lon": 20.46}]}`,
+or `{"places": null}` when it can't be reached. Coordinates are rounded to two places, about a
+kilometre. The words searched for are never in the log.
+
+### `POST /api/weather/place`
+
+`{"name", "lat", "lon"}`, one of the places above, makes it the watch's place and adds it to the list;
+`{"name": null}` leaves the watch without one. It answers `{"place": …}` with the place now kept (or null).
+It takes the same logins as `POST /api/health` (the password, the sign-in cookie or a device login), not a
+read-only token.
 
 ## Not built yet
 

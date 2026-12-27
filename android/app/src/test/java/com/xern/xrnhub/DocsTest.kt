@@ -147,6 +147,39 @@ class DocsTest {
         assertNotNull(doc.trend)
     }
 
+    @Test fun review_reads_the_money_section() {
+        val money = read("review", ReviewDoc.serializer()).money!!
+        assertEquals("AUD", money.currency)
+        assertEquals(7, money.fyStartMonth)
+        val month = money.month!!
+        assertEquals("month", month.kind)
+        assertTrue(month.spentCents > 0 && month.earnedCents > 0)
+        assertEquals(month.spentCents, month.budgetSpentCents + month.outsideCents)
+        assertNotNull(month.previous)
+        assertNotNull(month.lastYear)
+        assertTrue(month.noSpendDays <= month.days)
+        assertTrue(month.largest.isNotEmpty() && month.largest.all { it.open == "#/bill/${it.id}" })
+        assertTrue(month.up.all { it.changeCents > 0 } && month.down.all { it.changeCents < 0 })
+        val year = money.year!!
+        assertEquals(12, year.months.size)
+        assertNull(year.lastYear)
+        assertTrue(year.shops.isNotEmpty())
+        assertTrue(money.financialYear!!.label.startsWith("FY "))
+        val worth = month.netWorth!!
+        assertEquals(worth.endCents - worth.startCents, worth.changeCents)
+        assertEquals(worth.endCents, worth.byKind.sumOf { it.endCents })
+        assertTrue(worth.byKind.any { it.kind == "people" } && worth.byKind.any { it.kind == "shares" })
+        assertEquals(listOf("Kim", "Sam"), money.people.items.map { it.name })
+        assertEquals(money.people.toYouCents, money.people.items.filter { it.cents > 0 }.sumOf { it.cents })
+        assertEquals(money.people.byYouCents, money.people.items.filter { it.cents < 0 }.sumOf { it.cents })
+        assertEquals(2, money.subscriptions.count)
+    }
+
+    @Test fun review_from_a_hub_without_a_wallet_has_no_money() {
+        assertNull(docJson.decodeFromString(ReviewDoc.serializer(), "{}").money)
+        assertNull(docJson.decodeFromString(ReviewDoc.serializer(), """{"moneyReview": null}""").money)
+    }
+
     @Test fun review_reads_the_health_card_on_the_habit_strips_days() {
         val doc = read("review", ReviewDoc.serializer())
         val body = doc.health!!
@@ -174,6 +207,9 @@ class DocsTest {
         assertEquals(4, doc.habits.items.size)
         assertTrue(doc.calendar.items.isNotEmpty())
         assertTrue(doc.log.isNotEmpty())
+        // The day's spending added up: no more than what is listed, as a shared bill counts for your part of it.
+        assertTrue(doc.spentCents!! > 0 && doc.spentCents <= doc.log.filter { it.kind == "spent" }.sumOf { it.cents ?: 0.0 })
+        assertNull(docJson.decodeFromString(DayDoc.serializer(), """{"day":"2026-11-15"}""").spentCents) // an older hub's
     }
 
     @Test fun a_day_reads_with_its_health() {

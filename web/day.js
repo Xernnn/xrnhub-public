@@ -72,7 +72,9 @@ export function openDay(iso, { first, last, onClose }) {
       rows.length > 0 && grid.el,
       doc.calendar.items.length > 0 && h("section", null, h("h3", null, "On the calendar"), agendaRows(doc.calendar.items)),
       doc.health && h("section", null, h("h3", null, "Health"), healthRows(doc.health)),
-      doc.log.length > 0 && h("section", null, h("h3", null, "Also"), logRows(doc.log)));
+      doc.log.length > 0 && h("section", null,
+        h("div", { class: "log-head" }, h("h3", null, "Also"), doc.spentCents != null && h("span", { class: "side" }, h("b", null, money(doc.spentCents)), " spent")),
+        logRows(doc.log)));
   };
   const load = async () => {
     const mine = ++asked;

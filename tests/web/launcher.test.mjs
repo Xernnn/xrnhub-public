@@ -40,7 +40,7 @@ test("the helper opens what the Search page links to, and nothing it doesn't", (
   assert.deepEqual(found.splice(cases.length), mended.map(() => null));
   let links = 0;
   cases.forEach((open, i) => {
-    const link = linkFor(open, ""); // its sheets come up over an empty search
+    const link = linkFor(open);
     const what = JSON.stringify(open)?.slice(0, 200);
     if (!link) return assert.equal(found[i], null, what);
     links += 1;

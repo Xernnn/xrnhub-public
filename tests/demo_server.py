@@ -21,14 +21,15 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import bcrypt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import made_weather  # noqa: E402
 import support  # noqa: E402
 import xrnhub  # noqa: E402
-from hublib import health, machine  # noqa: E402
+from hublib import health, machine, weather, wx_radar, wx_sources  # noqa: E402
 from hublib.apps import BY_NAME as CATALOGUE  # noqa: E402
 from hublib.watcher import funnel_path  # noqa: E402
 
@@ -126,6 +127,11 @@ def stock_apps(home, now):
     support.make_rule(home, demo_blocks(now), blocked)
     support.write_json(os.path.join(home, "xrnrule-sync", "data", "users", support.USER, "usage.json"), demo_usage(now))
     support.make_wallet(home, demo_wallet(now))
+    yesterday = (datetime.fromtimestamp(now) - timedelta(days=1)).strftime("%Y-%m-%d")
+    support.write_json(os.path.join(home, "xrnwal-sync", "data", "rates", f"{yesterday}.json"), {
+        "date": yesterday, "source": "made-up", "usd": {
+            "USD": 1.0, "AUD": 1.5, "VND": 25000.0, "JPY": 150.0, "EUR": 0.9, "GBP": 0.8, "NZD": 1.7, "SGD": 1.3,
+            "KRW": 1400.0, "CNY": 7.1, "THB": 34.0, "CAD": 1.4, "CHF": 0.85}})
     support.make_home(home, demo_items(now))
     support.write_json(os.path.join(home, "xrntube-sync", "data", "users", support.USER, "state.json"),
                        {"channels": list(range(120))})
@@ -218,6 +224,13 @@ def demo_wallet(now):
                       "amountCents": cents, "currency": "AUD", "rate": 1.0, "atMillis": int(when.timestamp() * 1000),
                       "inBudget": in_budget, "note": words.choice(NOTES[category]) if category in NOTES and words.random() < 0.6 else ""})
 
+    # Copy version 4 (xrnwal's docs/next.md): rows made since have ids from the time they were made.
+    def new_id(when, k=0):
+        return (int(when.timestamp() * 1000) - support.ID_EPOCH_MS) * 128 + k
+
+    since = today - timedelta(days=30)
+    sam, kim = new_id(since, 1), new_id(since, 2)
+    parts, shares = [], []
     for back in range(400, -1, -1):
         day = (today - timedelta(days=back)).replace(hour=12, minute=0, second=0, microsecond=0)
         if back == 0:
@@ -225,16 +238,70 @@ def demo_wallet(now):
         for category, low, high in SPENDING:
             if rng.random() < (0.9 if category == 1 else 0.18):
                 bill(0, category, rng.randrange(low, high), day)
+                b = bills[-1]
+                if b["note"] == "Groceries" and b["amountCents"] > 2000:  # food and something for the house
+                    house = b["amountCents"] * 3 // 10
+                    parts += [{"billId": b["id"], "categoryId": 1, "amountCents": b["amountCents"] - house, "note": ""},
+                              {"billId": b["id"], "categoryId": 3, "amountCents": house, "note": ""}]
+                elif b["note"] == "Dinner with Alex":  # shared three ways
+                    third = b["amountCents"] // 3
+                    shares += [{"billId": b["id"], "accountId": sam, "amountCents": third},
+                               {"billId": b["id"], "accountId": kim, "amountCents": third}]
         if day.day == 1:
             bill(0, 6, 185000, day.replace(hour=9), in_budget=False)
         if day.day in (1, 15):
             bill(1, 7, 260000, day.replace(hour=8))
+        if day.day == 12:
+            bill(0, 4, 1599 if back < 120 else 1499, day.replace(hour=7))
+            bills[-1]["note"] = "Streamly"
+        if back in (40, 9):  # Sam paid for the tickets, and Kim paid back once
+            bill(0, 4, 12000 if back == 40 else 2600, day.replace(hour=20))
+            bills[-1].update(accountId=sam, note="Concert" if back == 40 else "Cinema")
+        if back == 20:
+            bill(2, None, 3000, day.replace(hour=10))
+            bills[-1].update(accountId=kim, toAccountId=1, note="Settle up")
+    fund, coins, pension, car = (new_id(since, 10 + i) for i in range(4))
+    prices, value = [], 95.0
+    for back in range(400, -1, -1):
+        value = round(value * (1 + rng.uniform(-0.012, 0.014)), 2)
+        day = (today - timedelta(days=back)).date()
+        if day.weekday() < 5 and back > 0:
+            prices.append({"symbol": "VAS.AX", "epochDay": (day - date(1970, 1, 1)).days, "price": value, "currency": "AUD"})
+            prices.append({"symbol": "BTC", "epochDay": (day - date(1970, 1, 1)).days, "price": round(value * 650, 2), "currency": "USD"})
+
+    def epoch_back(days):
+        return (today.date() - timedelta(days=days) - date(1970, 1, 1)).days
+
     return {
         # Rollover on from three months back, so Today and Review show what it carried.
         "settings": json.dumps({"baseCurrency": "AUD", "startDay": 1, "includeFuture": True, "budgetEnabled": True,
-                                "rolloverFrom": "%04d-%02d" % months_back(today, 3)}),
+                                "rolloverFrom": "%04d-%02d" % months_back(today, 3), "fyStartMonth": 7}),
         "ledgers": [{"id": 1, "name": "Daily"}],
-        "accounts": [{"id": 1, "name": "Card", "currency": "AUD", "openingCents": 500000}],
+        "accounts": [{"id": 1, "name": "Card", "currency": "AUD", "openingCents": 500000},
+                     {"id": sam, "name": "Sam", "kind": 2, "currency": "AUD", "openingCents": -30000},
+                     {"id": kim, "name": "Kim", "kind": 2, "currency": "AUD", "openingCents": 0}],
+        "billParts": parts,
+        "billShares": shares,
+        "rates": [{"code": "USD", "rate": 1.52}],
+        "holdings": [
+            {"id": fund, "name": "Index fund", "kind": 0, "symbol": "VAS.AX", "currency": "AUD", "includeInTotal": True},
+            {"id": coins, "name": "Coins", "kind": 1, "symbol": "BTC", "currency": "USD", "includeInTotal": True},
+            {"id": pension, "name": "Super", "kind": 2, "symbol": "", "currency": "AUD", "includeInTotal": True},
+            {"id": car, "name": "Car", "kind": 4, "symbol": "", "currency": "AUD", "includeInTotal": True},
+        ],
+        "lots": [{"id": new_id(since, 20), "holdingId": fund, "epochDay": epoch_back(300), "units": 40, "cents": 390000},
+                 {"id": new_id(since, 21), "holdingId": fund, "epochDay": epoch_back(60), "units": 10, "cents": 101000},
+                 {"id": new_id(since, 22), "holdingId": coins, "epochDay": epoch_back(200), "units": 0.02, "cents": 120000}],
+        "valuations": [{"holdingId": pension, "epochDay": epoch_back(back), "valueCents": 4200000 + (400 - back) * 900}
+                       for back in range(390, 0, -91)] +
+                      [{"holdingId": car, "epochDay": epoch_back(back), "valueCents": 1500000 - (400 - back) * 600}
+                       for back in range(380, 0, -120)],
+        "prices": prices,
+        "subscriptions": [{"id": new_id(since, 30), "key": "streamly", "name": "Streamly", "categoryId": 4, "cadence": "month",
+                           "status": 0, "recurringId": None},
+                          {"id": new_id(since, 31), "key": "phone plan", "name": "Phone plan", "categoryId": 5, "cadence": "month",
+                           "status": 0, "recurringId": None}],
+        "taxKinds": [{"id": new_id(since, 40), "name": "Work", "sort": 0}],
         "categories": [{"id": i, "name": n, "type": t} for i, n, t in WALLET_CATEGORIES],
         "budgets": [{"id": 1, "categoryId": None, "amountCents": 160000}],
         "tags": [{"id": 1, "name": "claimable"}],
@@ -409,6 +476,9 @@ def stock_for_apps(home, log, now):
               int((datetime.combine(first + timedelta(days=i), datetime.min.time()).timestamp() + 30000) * 1000))
              for i in range(90)]
     support.make_insta(home, songs)
+    support.make_cards(home, [("d1", "Japanese", f"{datetime.fromtimestamp(now):%Y-%m-%d}", 420, 8, 2, 24)],
+                       [((datetime.fromtimestamp(now) - timedelta(days=back)).strftime("%Y-%m-%d"), 30 if back else 12, 8, 3, 400000,
+                         0 if back else 26, 0 if back else 8, int(back > 0)) for back in range(20)])
     log.add(support.USER, [{"app": "xrnmail", "kind": "batch", "at": (now - 1500) * 1000, "value": 3},
                            {"app": "xrnmail", "kind": "state.held", "at": (now - 600) * 1000, "value": 4,
                             "detail": {"held": 4, "nextBatch": (now + 5400) * 1000}},
@@ -425,7 +495,7 @@ def stock_for_apps(home, log, now):
                                ("xrncal", {"version": catalogue_version("xrncal", "Laptop"), "running": []}),
                                ("xrnmail", {"version": catalogue_version("xrnmail", "Laptop"), "running": ["1.2.3"]}),
                                ("xrnsheet", {"version": "0.4.1", "running": []}),
-                               ("xrnhub", {"version": catalogue_version("xrnhub"), "running": []}),
+                               ("xrnhub", {"version": catalogue_version("xrnhub", "Laptop"), "running": []}),
                                ("xrnkey", {"version": catalogue_version("xrnkey", "Laptop"), "running": []})))])
     users = os.path.join(home, "{}", "data", "users", support.USER)
     backup = os.path.join(users.format("xrnloop-sync"), "loop.backup.sqlite")
@@ -435,6 +505,8 @@ def stock_for_apps(home, log, now):
     open(moni, "wb").close()
     copies = [(os.path.join(home, "xrnins", "data", "xrnins.backup.sqlite"), 6 * 3600),
               (os.path.join(users.format("xrnimg-sync"), "photos.backup.sqlite"), 30 * 3600),
+              (os.path.join(users.format("xrnnote-sync"), "notes.backup.sqlite"), 6 * 3600 + 20),
+              (os.path.join(users.format("xrnlrn-sync"), "cards.backup.sqlite"), 6 * 3600 + 30),
               (os.path.join(home, "xrnmoni", "data", "xrnmoni.backup.db"), 6 * 3600 + 40)]
     for path, _ in copies:
         open(path, "wb").close()
@@ -583,8 +655,12 @@ def stock_health(log, now):
             last_hour = min(22, datetime.fromtimestamp(now).hour) if back == 0 else 22
             for hour in range(7, last_hour + 1):
                 busy = 1400 if hour in (8, 12, 18) and not weekend else 350
-                add(source, {"id": f"{tag}s{hour}", "kind": "steps", "start": at(hour), "end": at(hour, 59),
-                             "value": int(busy * rng.uniform(0.4, 1.6))})
+                walked = int(busy * rng.uniform(0.4, 1.6))
+                # The watch says how far and how much energy of the same walking.
+                for kind, each in (("steps", 1), ("distance", 0.72), ("active_energy", 0.041)):
+                    if kind == "steps" or source == "xrnfit-watch":
+                        add(source, {"id": f"{tag}{kind[0]}{hour}", "kind": kind, "start": at(hour), "end": at(hour, 59),
+                                     "value": round(walked * each, 1)})
             every = 5 if back <= 1 else 30
             samples = []
             for minute in range(0, 24 * 60, every):
@@ -619,6 +695,8 @@ def stock_health(log, now):
                     t += 6 * 60_000
             if t < now * 1000:
                 add(source, {"id": f"{tag}z", "kind": "sleep", "start": bed, "end": t, "stages": stages})
+            if source == "xrnfit-watch" and back % 3 == 0 and at(13, 44) < now * 1000:  # some days a nap too
+                add(source, {"id": f"{tag}n", "kind": "sleep", "start": at(13, 10), "end": at(13, 44)})
         if back % 3 == 0:
             kg = round(74.5 - (120 - back) * 0.018 + rng.uniform(-0.4, 0.4), 2)
             if back > 60:
@@ -629,6 +707,32 @@ def stock_health(log, now):
     for (source, when), records in sorted(batches.items(), key=lambda item: item[0][1]):
         for i in range(0, len(records), health.MAX_RECORDS):
             health.write(log, support.USER, {"source": source, "upsert": records[i:i + health.MAX_RECORDS]}, when)
+
+
+def stock_weather(hub, data, now):
+    """Four places with made-up weather, and a month of scores."""
+    weather.FORECASTS = made_weather.forecasts(weather, time.time)
+    weather.FORECASTS.keep_in(data)
+    wx_radar.RADAR = wx_radar.Radar(weather.FORECASTS.bom, time.time)
+    places = [{"name": "Melbourne", "lat": -37.81, "lon": 144.96, "area": "Victoria", "country": "Australia"},
+              {"name": "Hobart", "lat": -42.88, "lon": 147.33, "area": "Tasmania", "country": "Australia"},
+              {"name": "Cairns", "lat": -16.92, "lon": 145.77, "area": "Queensland", "country": "Australia"},
+              {"name": "Kyoto", "lat": 35.02, "lon": 135.75, "area": "Kyoto", "country": "Japan"}]
+    weather.set_places(hub.log, support.USER, {"places": places}, 0)
+    rng = random.Random(11)
+    off = {"blend": .9, "bom": 1.0, **{m: 1.2 + .1 * i for i, m in enumerate(wx_sources.MODELS)}}
+    with weather.FORECASTS.scores.db as db:
+        for where in places[:2]:
+            key = weather.key_of(where)
+            for back in range(1, 31):
+                day = (datetime.fromtimestamp(now) - timedelta(days=back)).date().isoformat()
+                high, wet = 24 + 5 * math.sin(back / 3), back % 4 == 0
+                db.execute("INSERT INTO seen VALUES(?,?,?,?,?,48)", (key, day, high, high - 9, 4.0 if wet else 0))
+                for source, by in off.items():
+                    for ahead in (1, 3, 5, 7):
+                        miss = by * (1 + ahead / 8)
+                        db.execute("INSERT INTO made VALUES(?,?,?,?,?,?,?)", (
+                            key, day, ahead, source, high + rng.gauss(0, miss), high - 9 + rng.gauss(0, miss * .8), 70 if wet == (rng.random() > .1) else 10))
 
 
 def main():
@@ -659,6 +763,7 @@ def main():
     stock_health(hub.log, now)
     stock_newer(phone.home, now)
     stock_for_apps(phone.home, hub.log, now)
+    stock_weather(hub, os.path.join(root, "data"), now)
     xrnhub.Handler.hub = hub
     server = xrnhub.HubServer(("127.0.0.1", args.port), xrnhub.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -666,6 +771,7 @@ def main():
     hub.monitor.sweep(now)
     threading.Thread(target=hub.monitor.run, daemon=True).start()
     threading.Thread(target=xrnhub.background, args=(hub,), daemon=True).start()
+    threading.Thread(target=xrnhub.weather_rounds, args=(hub,), daemon=True).start()
     threading.Thread(target=keep_calling, args=(phone,), daemon=True).start()
     if args.fixtures:
         time.sleep(9)  # long enough for the calendars to load and a second sample to give rates

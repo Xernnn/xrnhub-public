@@ -4,9 +4,9 @@
 
 import { addDays, clockOf, dayShort, h, money, showTip, svg, withTip } from "./dom.js";
 
-/** A tile: a label, a figure, an optional change, a chart and a line of figures under it. */
-export function tile({ label, value, unit, delta, viz, foot, wide = false, tone = "", color, id }) {
-  return h("section", { class: `dt-tile${wide ? " wide" : ""}`, id, style: color ? { "--viz": color } : {} },
+/** A tile: a label, a figure, an optional change, a chart and a line of figures under it; a link with an `href`. */
+export function tile({ label, value, unit, delta, viz, foot, wide = false, tone = "", color, id, href }) {
+  return h(href ? "a" : "section", { class: `dt-tile${wide ? " wide" : ""}`, id, href, style: color ? { "--viz": color } : {} },
     h("div", { class: "dt-label" }, label),
     h("div", { class: `dt-value ${tone}` }, value, unit && h("small", null, ` ${unit}`),
       delta && h("span", { class: `dt-delta ${delta.tone}`, title: delta.title }, delta.text)),
@@ -47,8 +47,11 @@ export function bars(values, { mark = values.length - 1, line = null, tip, label
     line != null && line > 0 && h("b", { class: "mb-line", style: { bottom: `${(line / top) * 100}%` } }));
 }
 
-/** A line through readings that come now and then (weight, heart rate), each one a dot; gaps are skipped. */
-export function readings(values, { tip, label = "" } = {}) {
+/**
+ * A line through readings that come now and then (weight, heart rate), each one a dot; gaps are skipped.
+ * The one at `mark` (the last, by default) is the larger.
+ */
+export function readings(values, { mark = values.length - 1, tip, label = "" } = {}) {
   const seen = values.map((v, i) => [i, v]).filter(([, v]) => v != null);
   const box = h("div", { class: "mini-line", role: "img", "aria-label": label });
   if (!seen.length) return box;
@@ -59,7 +62,7 @@ export function readings(values, { tip, label = "" } = {}) {
   const path = svg("path", { d: seen.map(([i, v], n) => `${n ? "L" : "M"}${xOf(i).toFixed(2)} ${(100 - yOf(v)).toFixed(2)}`).join(" ") });
   box.append(svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" }, path));
   for (const [i, v] of seen) {
-    const dot = h("i", { class: i === values.length - 1 ? "mark" : "", style: { left: `${xOf(i)}%`, bottom: `${yOf(v)}%` } });
+    const dot = h("i", { class: i === mark ? "mark" : "", style: { left: `${xOf(i)}%`, bottom: `${yOf(v)}%` } });
     box.append(tip ? withTip(dot, () => showTip(dot, ...tip(i))) : dot);
   }
   return box;

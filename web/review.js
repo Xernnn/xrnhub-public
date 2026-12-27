@@ -6,6 +6,7 @@ import { addDays, card, dateOf, dayPlain, dayShort, fill, getJson, glyphClass, h
 import { openDay } from "./day.js";
 import { average, bars, delta, figure, monthColumns, tile } from "./days-kit.js";
 import { habitColors, takeChanged } from "./habits.js";
+import { moneyReviewCards } from "./review-money.js";
 
 const CELL_MIN = 13; // px; what a thumb can still hit
 const CELL_GAP = 3;
@@ -475,16 +476,59 @@ function monthCard(doc) {
 
 // ---- the page ----------------------------------------------------------------------------------
 
+/** #44: last finished week — screen time beside habits done, with tries / bought / unlocks. */
+function weeklyCard(doc) {
+  const w = doc.weekly;
+  if (!w) return null;
+  const figs = [
+    w.screenMs > 0 && [span(w.screenMs / MINUTE), "screen"],
+    w.habitsPct != null && [`${w.habitsPct}%`, "habits"],
+    w.tries > 0 && [String(w.tries), "tries"],
+    w.bought > 0 && [String(w.bought), "bought"],
+    w.unlocks > 0 && [String(w.unlocks), "unlocks"],
+  ].filter(Boolean);
+  if (!figs.length) return null;
+  return card("Week", h("span", { class: "side" }, `${dayPlain(w.first)} – ${dayPlain(w.last)}`),
+    h("div", { class: "money-figures" }, figs.map(([value, label]) =>
+      h("div", null, h("div", { class: "dt-label" }, label), h("div", { class: "dt-value" }, value)))));
+}
+
+/** #34: late screen time beside each night's sleep. */
+function lateUseCard(doc) {
+  const late = doc.lateUse;
+  if (!late?.days?.length) return null;
+  const days = late.days;
+  const lateVals = days.map((d) => (d.lateMs > 0 ? d.lateMs / MINUTE : null));
+  const sleepVals = days.map((d) => d.sleepMin);
+  const avgLate = average(lateVals);
+  const avgSleep = average(sleepVals);
+  const mostLate = Math.max(0, ...lateVals.map((v) => v ?? 0), 1);
+  const chart = h("div", null,
+    h("div", { class: "money-figures" },
+      h("div", null, h("div", { class: "dt-label" }, "Late"), h("div", { class: "dt-value" }, avgLate == null ? "–" : span(avgLate))),
+      h("div", null, h("div", { class: "dt-label" }, "Sleep"), h("div", { class: "dt-value" }, avgSleep == null ? "–" : span(avgSleep)))),
+    h("div", { class: "st-days", "aria-label": "Late screen time a night" }, days.map((d, i) =>
+      h("span", { class: "st-day", title: `${dayShort(d.date)} · ${span((d.lateMs || 0) / MINUTE)} late · ${d.sleepMin == null ? "–" : span(d.sleepMin)} sleep` },
+        h("span", { class: "st-col", style: { height: `${((lateVals[i] ?? 0) / mostLate) * 100}%` } },
+          h("i", { class: "st-phone", style: { flex: "1 0 0px" } }))))));
+  return tableCard("Late · sleep", null, chart, () => table(
+    ["Day", "Sleep", "Late"],
+    [...days].reverse().map((d) => [dayPlain(d.date), d.sleepMin == null ? "–" : span(d.sleepMin), span(d.lateMs / MINUTE)])));
+}
+
 function draw(view, doc) {
   fill(view,
     h("h1", { class: "page-title" }, "Review"),
     h("div", { class: "review" },
       tiles(doc),
+      weeklyCard(doc),
       yearCard(doc),
       h("div", { class: "rv-row" }, habitsCard(doc), bodyCard(doc)),
       screenCard(doc),
+      lateUseCard(doc),
       h("div", { class: "rv-row" }, hoursCard(doc), temptationsCard(doc)),
-      h("div", { class: "rv-row" }, spendingCard(doc), monthCard(doc))));
+      h("div", { class: "rv-row" }, spendingCard(doc), monthCard(doc)),
+      h("div", { class: "rv-row" }, moneyReviewCards(doc.moneyReview))));
 }
 
 function skeleton(view) {

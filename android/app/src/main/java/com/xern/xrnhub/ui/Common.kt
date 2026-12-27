@@ -288,8 +288,8 @@ private fun logoOf(service: String): Int? = when (service) {
     "xrnmark" -> R.drawable.logo_xrnmark
     "xrnmoni" -> R.drawable.logo_xrnmoni
     "xrndrop" -> R.drawable.logo_xrndrop
-    "xrndocs" -> R.drawable.logo_xrndocs
-    "xrncards" -> R.drawable.logo_xrncards
+    "xrndoc" -> R.drawable.logo_xrndoc
+    "xrnlrn" -> R.drawable.logo_xrnlrn
     "xrnfit" -> R.drawable.logo_xrnfit
     "xrnhub" -> R.drawable.logo_xrnhub
     "tailscale" -> R.drawable.logo_tailscale
@@ -331,6 +331,8 @@ class RankRow(
     val service: String? = null,
     /** A short word after the label, in grey: the device an app is on. */
     val note: String? = null,
+    /** What a tap on the row opens; none, and the row isn't pressable. */
+    val onClick: (() -> Unit)? = null,
 )
 
 /** Bars longest first, each with its own figure. */
@@ -339,7 +341,7 @@ fun RankList(rows: List<RankRow>, empty: String = "None") {
     if (rows.isEmpty()) return Empty(empty)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         rows.forEach { row ->
-            Column {
+            Column(row.onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     row.service?.let {
                         Logo(it, 18.dp)

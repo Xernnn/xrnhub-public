@@ -1,5 +1,8 @@
 package com.xern.xrnhub.data
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.net.URLEncoder
 import java.time.LocalDateTime
 import java.util.Locale
@@ -7,7 +10,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * What the hub's /api/v1/search says, and this phone's own mail and notes put among it. None of it is
- * kept: not in [PageCache], not on disk, only while the Search tab shows it.
+ * kept: not in [PageCache], not on disk, only while Search is open.
  */
 
 /** What a result opens: the app, a verb and its ids ([targetOf]). */
@@ -49,6 +52,24 @@ fun sourceNames(source: String): Pair<String, String>? = when (source) {
     "mail" -> "xrnmail" to "Mail"
     "notes" -> "xrnnote" to "Notes"
     else -> null
+}
+
+/** What a search has found so far: [hub]'s answer and this phone's, for [typed]. */
+data class Findings(
+    val typed: String,
+    /** Null until the hub answers, or when it can't: then [failed] says why. */
+    val hub: SearchAnswer? = null,
+    /** Null until the phone's own apps have answered. */
+    val device: List<SearchGroup>? = null,
+    val failed: String? = null,
+    /** The sources "+N" was tapped for. */
+    val whole: Set<String> = emptySet(),
+)
+
+/** Search while it's open: what's typed and what that found, in memory alone. */
+class Searching {
+    var typed by mutableStateOf("")
+    var found by mutableStateOf<Findings?>(null)
 }
 
 const val GROUP_SHOWS = 5

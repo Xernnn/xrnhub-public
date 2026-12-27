@@ -196,6 +196,35 @@ class Review(unittest.TestCase):
         self.assertEqual((found["setCents"], found["carriedCents"]), (50000, 0))  # rollover off
         self.assertEqual(found["categories"], [{"name": "Food", "cents": 2000}])
 
+    def test_money_leaves_an_archived_ledger_out(self):
+        # xrnwal's copy version 5: an old ledger kept for the record counts in no month, in the budget
+        # or out of it, and adds nothing to what rollover carries.
+        bill = {"type": 0, "rate": 1.0, "categoryId": 1, "ledgerId": 1}
+        old = {**bill, "ledgerId": 2}
+        make_wallet(self.home, {
+            "version": 5,
+            "settings": json.dumps({"rolloverFrom": "2026-10"}),
+            "ledgers": [{"id": 1, "name": "Main", "archived": False}, {"id": 2, "name": "Old", "archived": True}],
+            "categories": [{"id": 1, "name": "Food"}, {"id": 2, "name": "Rent"}],
+            "budgets": [{"categoryId": None, "amountCents": 50000}],
+            "bills": [
+                {**bill, "amountCents": 1500, "atMillis": ms(2026, 11, 2, 9)},
+                {**old, "amountCents": 9000, "atMillis": ms(2026, 11, 2, 9), "categoryId": 2},
+                {**old, "amountCents": 4000, "atMillis": ms(2026, 11, 3, 9), "inBudget": False},
+                {**old, "amountCents": 20000, "atMillis": ms(2026, 10, 9, 9)},
+                {**old, "type": 1, "amountCents": 300000, "atMillis": ms(2026, 10, 15, 9)},
+            ],
+        })
+        found = self.build()["money"]
+        months = found["months"]
+        self.assertEqual((months[-1]["spentCents"], months[-1]["outsideCents"]), (1500, 0))
+        self.assertEqual((months[-2]["spentCents"], months[-2]["earnedCents"]), (0, 0))
+        self.assertEqual(found["categories"], [{"name": "Food", "cents": 1500}])
+        self.assertEqual(found["carriedCents"], 50000)  # October spent nothing in a ledger in use
+        review_month = self.build()["moneyReview"]["month"]
+        self.assertEqual((review_month["spentCents"], review_month["outsideCents"], review_month["earnedCents"]), (1500, 0, 0))
+        self.assertEqual([b["cents"] for b in review_month["largest"]], [1500])
+
     def test_with_rollover_this_months_budget_has_what_earlier_months_carried(self):
         bill = {"type": 0, "rate": 1.0}
         make_wallet(self.home, {
@@ -274,6 +303,66 @@ class Review(unittest.TestCase):
     def test_nothing_measured_this_month_is_no_body(self):
         log = self.health("xrnfit-scale", {"id": "w", "kind": "weight", "start": ms(2026, 6, 1, 7), "value": 70})
         self.assertIsNone(self.build(log=log)["health"])
+
+    def test_late_use_beside_sleep(self):
+        # Night ending the morning of the 6th: 23:00 on the 5th to 06:00 on the 6th.
+        night = ms(2026, 11, 5, 23)
+        end = night + 7 * 3_600_000
+        log = self.health(
+            "xrnfit-watch",
+            {"id": "z", "kind": "sleep", "start": night, "end": end,
+             "stages": [[night, end, "deep"]]},
+        )
+        hour = 3_600_000
+        # Hours on the 5th (22, 23) and the 6th (0..5): only those overlapping sleep count.
+        write_json(f"{self.home}/xrnrule-sync/data/users/{USER}/hours.json", {
+            "days": {
+                "phone": {
+                    "2026-11-05": {"hours": {"22": hour, "23": 30 * 60_000}},
+                    "2026-11-06": {"hours": {"0": 20 * 60_000, "5": 10 * 60_000, "9": hour}},
+                },
+            },
+        })
+        self.usage({"phone": {"2026-11-06": {"apps": {"org.example.chat": hour}, "sites": {}}}})
+        got = self.build(log=log)["lateUse"]
+        self.assertIsNotNone(got)
+        day = next(d for d in got["days"] if d["date"] == "2026-11-06")
+        # 23:00–00:00 (30 min) + 00:00–01:00 (20) + 05:00–06:00 (10); 22:00 is before sleep; 09:00 after.
+        self.assertEqual(day["lateMs"], (30 + 20 + 10) * 60_000)
+        self.assertEqual(day["sleepMin"], 420)
+        self.assertIsNone(self.build()["lateUse"])
+
+    def test_weekly_card_screen_beside_habits_and_block_events(self):
+        hour = 3_600_000
+        make_loops(self.home, [habit("a", "A"), habit("b", "B")],
+                   [("a", "2026-11-01", 2), ("b", "2026-11-01", 2),
+                    ("a", "2026-11-02", 2), ("b", "2026-11-02", 0),
+                    ("a", "2026-11-03", 2), ("b", "2026-11-03", 2),
+                    ("a", "2026-11-04", 2), ("b", "2026-11-04", 2),
+                    ("a", "2026-11-05", 2), ("b", "2026-11-05", 2)])
+        self.usage({
+            "phone": {
+                "2026-11-05": {"apps": {"org.example.chat": 2 * hour}},
+                "2026-11-03": {"apps": {"org.example.chat": hour}},
+                "2026-11-06": {"apps": {"org.example.chat": 9 * hour}},  # today: not in the finished week
+            },
+        })
+        make_rule(self.home, {}, [
+            {"t": "blocked", "at": ms(2026, 11, 4, 10), "name": "Chat"},
+            {"t": "blocked", "at": ms(2026, 11, 5, 11), "name": "Chat"},
+            {"t": "bought", "at": ms(2026, 11, 5, 12), "ms": 600_000, "block": "x"},
+            {"t": "unlock", "at": ms(2026, 11, 5, 13), "ms": 300_000, "block": "x"},
+            {"t": "blocked", "at": ms(2026, 11, 6, 9), "name": "Chat"},  # today: out
+        ])
+        got = self.build()["weekly"]
+        self.assertEqual(got["first"], "2026-10-30")
+        self.assertEqual(got["last"], "2026-11-05")
+        self.assertEqual(got["screenMs"], 3 * hour)
+        self.assertEqual(got["tries"], 2)
+        self.assertEqual(got["bought"], 1)
+        self.assertEqual(got["unlocks"], 1)
+        self.assertEqual(got["habitsPct"], 90)  # 5 logged days: 100,50,100,100,100
+        self.assertIsNone(self.build(now=datetime(2026, 10, 1, 15))["weekly"])
 
 
 if __name__ == "__main__":

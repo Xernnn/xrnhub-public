@@ -12,11 +12,12 @@ The server **reads the other apps' data and never writes to it**, so removing th
 nothing. The page ticks habits through xrnloop's own API under the shared sign-in, so a tick lands
 exactly as if the xrnloop app had made it, and xrnrule counts it toward unlocks. The one thing it
 can do to another service is restart it, when you press the button. What it keeps of its own is
-the health xrnfit sends it, the events other apps report, its nudge rules, its API tokens, the
-keyboard's releases and personal words, and the monitor's history.
+the health xrnfit sends it, the events other apps report, its nudge rules, its API tokens,
+the weather it fetches and the places it's for, the keyboard's personal
+words, the piano's recordings, five phone apps' releases, and the monitor's history.
 
-It comes three ways: the web pages the server hands out, a phone app (`android/`, 1.6.0) and a
-laptop window (`desktop/`, 1.6.0). All three read the same API.
+It comes three ways: the web pages the server hands out, a phone app (`android/`) and a
+laptop window (`desktop/`). All three read the same API.
 
 The public repo is a copy, published from a private working repo by `scripts/publish-public.sh`:
 each snapshot is one commit, with no history, checked first for private addresses, keys and names.
@@ -29,8 +30,8 @@ each snapshot is one commit, with no history, checked first for private addresse
 The Server page's Overview, over the last 7 days.
 
 <p>
-  <img src="docs/screenshots/today.png" width="73%" alt="Today on a laptop: two nudge cards, tiles for the budget, steps, sleep, resting heart rate, weight and mail, the habits beside the day's calendar, then screen time and home">
-  <img src="docs/screenshots/today-phone.png" width="22%" alt="Today at phone width: nudges, the habits, the budget, steps and sleep, with the tabs along the bottom">
+  <img src="docs/screenshots/today.png" width="73%" alt="Today on a laptop: two nudge cards, tiles for the budget, the weather, steps, sleep, resting heart rate, weight, mail and cards, the habits beside the day's calendar, and screen time and home">
+  <img src="docs/screenshots/today-phone.png" width="22%" alt="Today at phone width: nudges, the habits, the budget, and the weather and steps below, with the tabs along the bottom">
 </p>
 
 Today on a laptop and at phone width.
@@ -81,7 +82,7 @@ here and keeps the other pages.
   <img src="docs/screenshots/traffic.png" width="49%" alt="Traffic over the last hour: requests, saved, refused and failed, requests by service, answers by status and a table by service">
 </p>
 <p>
-  <img src="docs/screenshots/data.png" width="49%" alt="Data: the total held split by app, network totals, disk free and how long it lasts, the last backup, a table of what each app holds and charts of what came in and was saved each day">
+  <img src="docs/screenshots/data.png" width="49%" alt="Data: the total held split by app, network totals, disk free and how long it lasts, the oldest backup, a table of what each app holds, each database's last backup, and charts of what came in and was saved each day">
   <img src="docs/screenshots/security.png" width="49%" alt="Security: sign-ins and failures, refused paths and callers, the Tailscale devices and the paths open to the internet">
 </p>
 
@@ -91,6 +92,9 @@ The monitor tells you when the phone is unplugged, low, hot or nearly full, when
 or stops answering, when its Funnel path is gone ("off the internet"), when runit itself is in
 trouble (no supervisor, or an old copy of a service holding its port), and when a database's backup
 is old or missing, each database on its own: the same limits as the laptop's daily check.
+What only the laptop can see fail, it posts (home-server's `laptop-backup-report`): no daily backup,
+a damaged or unencrypted one, the key bundle, the restore drill, the Proton copy. Those stand with the
+rest, and so does a laptop that has said nothing in two days.
 With a smart plug charging the phone on a schedule, a file `smart-plug` in the hub's data folder
 (`floor=40` and `max_off_hours=6` by default, as the laptop's `~/.config/homeserver-check/smart-plug`)
 makes off the charger fine above the floor for that long; below it, or longer, it is said.
@@ -108,8 +112,12 @@ average, CPU speed and each service's own CPU, and counts bytes at Tailscale.
   to X at the day's end); `PUT /api/rules` takes a new list.
 - **Tiles:** the budget left this month with a burn-up chart, what was spent today, what's left a
   day and what was spent outside the budget (xrnwal's own per-bill setting, over its accounting
-  month), with what xrnwal's Rollover carried in from earlier months when it is on; the day's steps, last night's sleep, resting heart rate and weight, each over the last two
-  weeks (xrnfit); and how many emails xrnmail is holding and when the next batch goes.
+  month), with what xrnwal's Rollover carried in from earlier months when it is on; the weather at the main place
+  kept in xrnwea, now, over the next twelve hours and for the day, with a warning in force by name;
+  the day's steps with how far and the
+  kcal burnt moving, last night's sleep with a nap told apart, resting heart rate and weight, each over the last two
+  weeks (xrnfit); how many emails xrnmail is holding and when the next batch goes; and how many cards xrnlrn has
+  left to review today, with the new ones and those done (it opens xrnlrn).
 - **Habits:** a tap grid (hold one to skip it, `1`-`9` on a keyboard), with the last two weeks above
   it so a missed day is one tap away. A habit that a locked block is waiting for shows a padlock,
   and one xrnloop's server ticked by a rule of its own (a weighing, the calendar) shows a bolt.
@@ -121,14 +129,16 @@ average, CPU speed and each service's own CPU, and counts bytes at Tailscale.
 - **Home:** the shopping list and what's about to expire, from xrnhome.
 
 A card with nothing to say isn't drawn. The page asks again every minute and whenever it comes back
-into view, and only the parts whose data changed are redrawn.
+into view, and only the parts whose data changed are redrawn. An event, a countdown, a limit, a
+gate, or an item to buy or about to expire opens in its own app, by the links Search uses.
 
 ### Review
 
-<img src="docs/screenshots/review.png" alt="Review: the week in tiles, every day of the year, each habit over 30 days, health over 30 days, calendar hours a week, stopped opens by block and by hour, spending a month against the budget, and this month by category">
+<img src="docs/screenshots/review.png" alt="Review: the week in tiles, every day of the year, each habit over 30 days, health over 30 days, screen time by device, app and site, calendar hours a week, stopped opens by block and by hour, spending a month against the budget, this month by category, then money for the month and net worth by kind">
 
 - **The week in tiles:** habits done, steps a day, sleep a night, screen time a day and opens
-  stopped, each against the week before.
+  stopped, each against the week before. Under them, **Week**: the last finished week's screen time,
+  habits done and tries at blocked things in one line.
 - **Every day** of the year, with each weekday's average at the end of its row.
 - **Habits:** each one's last 30 days, its share, its streak now and its best, weakest first.
 - **Health:** steps, sleep, resting heart rate, weight, SpO2 and stress over the same 30 days, with
@@ -136,30 +146,37 @@ into view, and only the parts whose data changed are redrawn.
   between the month's lowest and highest, each on its own scale.
 - **Screen time**, as xrnrule's laptop and phone count it: a strip a device over the same 30 days,
   with last week's average a day and total, and last week's top apps (with their device) and sites.
+  Late use stands beside each night's sleep, once xrnrule has sent hours.
 - **Hours** a week in each calendar, in the calendar's own colours.
 - **Stopped:** what xrnrule stopped over 90 days, by block and by hour of the day.
 - **Spending:** each month against the budget, with what was outside it, and **this month**: spent,
   carried (with Rollover on), left, outside and money in, by category.
+- **Money**, for the month, the year or the financial year: spent against the budget and the period
+  before, money in, the share saved, days without spending, subscriptions, what rose and fell, and the
+  largest bills; a year adds its months and top shops. Beside it, **Net worth** by kind, and what people
+  owe you and you owe them. Each figure opens xrnwal's page at what it counts.
 
 Tap any day to see it in full: fix its habits, see what was on, what xrnrule and the other apps
-logged, and the day's health with the sleep's stages. Charts have a Table view, so nothing
+logged with what was spent added up, and the day's health with the sleep's stages. Charts have a Table view, so nothing
 depends on hovering or colour.
 
 ### Apps
 
 <img src="docs/screenshots/apps.png" alt="Apps: a row of every project's tile, then a card for each with where it runs, its server and how long it's been up, what it holds, its last sync, its version and whether its repo is public">
 
-All twenty projects, each with where it runs (phone, laptop, browser, server, Telegram), whether
+All 27 projects, each with where it runs (phone, laptop, browser, server, Telegram), whether
 its repo is public, and what the hub can see of it: which server it talks to (xrnfit's is the hub)
 and whether that's up, what it holds and how much came in this week, when it last synced, and its
 version, each part's where they're numbered apart, with the server's release beside it where that
 isn't the same. The tiles along the top jump to each card. Cards with as many facts
 share a row. **On the laptop** is what the laptop has installed, and an older version still
 running from before a reinstall, as the laptop window last found it. The phone app adds the
-version on that phone, and says when the server has a newer one. For xrnkey, the keyboard, which has no network of its own, it also installs it: the card says
+version on that phone, and says when the server has a newer one. For xrnkey and xrnpi, the
+keyboard and the piano, which have no network of their own, it also installs it: the keyboard's card says
 **Keyboard update ready** with the version, the Apps tab gets a dot, and a tap downloads the APK
 (picking up where a cut download stopped), checks its SHA-256 and hands it to Android's installer.
-The same card says when the keyboard's personal words last synced. The list is written by hand, in
+The same card says when the keyboard's personal words last synced.
+It copies the piano's recordings to the hub too. The list is written by hand, in
 `server/hublib/apps.py`, versions included: a new project needs a line there, and a version commit
 changes its number there.
 
@@ -172,7 +189,7 @@ tabs (xrnmark), photo albums, places and days (xrnimg), and songs. The best four
 source with how many match, and `+N` for the rest of one. Words match from their start, accents aside
 ("da lat" finds "Đà Lạt"); so do days ("13 June", "June 2025", "today") and amounts ("$12.50"). Each result
 opens in the app that owns it, an event through the laptop's `xrncal:` links, and a bill, an account or
-a savings plan over the page, since xrnwal has no web page. The last rows take the same words to
+a savings plan over the page. The last rows take the same words to
 xrnimg's and xrnnote's own search. The address keeps the search (`#search/dent`), and nothing else
 does: the server never logs it.
 
@@ -186,9 +203,11 @@ tick a habit, `←` `→` change day and `t` comes back to today. On a chart, `�
 
 Under the pages sits a read-only JSON API over the same data: habits and their entries, the
 calendar with its repeats worked out, money (balances, transactions, budgets), the home inventory,
-the song-of-the-day list, xrnrule's blocks and logs, the laptop's and the phone's screen time, what
+the song-of-the-day list, xrnlrn's decks and days, xrnrule's blocks and logs, the laptop's and the phone's screen time, what
 apps report to the hub, and health (steps, heart rate, sleep, weight, SpO2 and stress, which xrnfit
-sends to `POST /api/health` and the hub keeps). `/api/v1/search?q=` finds things in all of it by their
+sends to `POST /api/health` and the hub keeps). It also has what the hub fetches itself: the day's
+exchange rates, and the weather with its warnings and radar (from Open-Meteo and the Bureau of Meteorology), which
+xrnwea, xrntool and xrnfit's watch use. `/api/v1/search?q=` finds things in all of it by their
 words, and in xrnmark's bookmarks and open tabs and xrnimg's albums, places and days. It's for
 scripts, and later an assistant. Sign in with a read-only token made on the server, which can read
 `/api/v1` and nothing else, or only the parts of it that `--paths` names; `token list` shows when
@@ -219,10 +238,11 @@ export downloads the same.
 The phone app's Overview, Review and Apps, rendered from its Compose previews with made-up data
 (the page tabs and the bottom bar aren't part of the previews).
 
-`android/` is a native Android app, in Kotlin and Compose (1.6.0, build 25; Android 8 and up), with
-the Server pages (Overview, Services, Traffic, Data, Security, Logs), Review (with screen time, as
-on the web page, but not its money cards), Apps and Search (`docs/search.md`: the hub's results, with
-this phone's own mail and notes asked of xrnmail and xrnnote, each opening in its app). Today stays
+`android/` is a native Android app, in Kotlin and Compose (Android 8 and up), with
+the Server pages (Overview, Services, Traffic, Data, Security, Logs), Review (with screen time and
+money, as on the web page) and Apps, and Search from the top bar of each
+(`docs/search.md`: the hub's results, with this phone's own mail and notes asked of xrnmail and
+xrnnote, each opening in its app). Today stays
 on the web page, and so does fixing a habit: the day sheet shows them, but the app can't tick. It
 reads the same API as the page, so a change to a reading on the server reaches both. Its charts are
 drawn natively; a press or a drag moves a crosshair, with the numbers in a line above the plot.
@@ -258,7 +278,8 @@ exemption, and when a check last reached the server. While one of the first two 
 While you're signed in, the phone checks the server about every 15 minutes, app open or not, and
 sends a notification when a service goes down, the server is unplugged, low, hot or nearly out of
 disk, a backup is late, Tailscale stops, or the server can't be reached at all. It says each thing
-once, then quietly replaces that note when it's over. Turning off xrnhub's notifications in Android
+once, then quietly replaces that note when it's over. A tap on one opens what it is about: the
+service's page, the Data page for a late backup or a full disk, the Overview for the rest. Turning off xrnhub's notifications in Android
 stops the checks too.
 
 Open a release build before trusting it. Shrinking only happens there, so a debug build and the
@@ -292,14 +313,14 @@ without a phone: `android preview render "?:app" --fqn=com.xern.xrnhub.ui.Overvi
 
 ## Laptop app
 
-<img src="docs/screenshots/laptop-app.png" alt="The laptop app in a dark theme: the sidebar with Server, Today, Review and Apps, then Habits, Blocks, Home, Insta, Photos and Notes, each with its app's tile, and the Review page on a rounded sheet beside it">
+<img src="docs/screenshots/laptop-app.png" alt="The laptop app in a dark theme: the sidebar with Server, Today, Review, Apps and Search, then Habits, Blocks, Home, Insta, Photos, Notes, Documents, Cards and Wallet, each with its app's tile, and the Review page on a rounded sheet beside it">
 
 The laptop app on Review, in a made-up dark desktop theme.
 
-`desktop/` (1.6.0) is a window that holds every page on the home server, so none of them needs a
+`desktop/` is a window that holds every page on the home server, so none of them needs a
 browser tab: the hub's Server, Today, Review, Apps and Search down a sidebar, then the habits web app,
 xrnrule's Blocks page, xrnhome's laptop version, the song list, xrnimg's photo library,
-xrnnote's notes, xrndocs's documents and xrncards's cards. Each page is the server's own, drawn on a rounded sheet beside the sidebar and
+xrnnote's notes, xrndoc's documents, xrnlrn's cards and xrnwal's wallet. Each page is the server's own, drawn on a rounded sheet beside the sidebar and
 kept loaded once opened, so going back to one is instant and it is where you left it. A page left
 in the background for half an hour is closed, and opens again at the address it was at. A page that
 holds something unsaved stays open, and the window asks before it is loaded again, signed out or
@@ -321,7 +342,7 @@ signs in, nothing is renewed and the window keeps no password; the first start t
 the server's address. Make the token for the services the pages are on, from the laptop:
 
 ```sh
-ssh <server> '~/.local/bin/xrn-device add hub-window --services xrnhub,xrnloop,xrnrule,xrnhome,xrnins,xrnimg,xrnnote,xrndocs,xrncards' | xrn-secret set hub-window
+ssh <server> '~/.local/bin/xrn-device add hub-window --services xrnhub,xrnloop,xrnrule,xrnhome,xrnins,xrnimg,xrnnote,xrndoc,xrnlrn,xrnwal' | xrn-secret set hub-window
 xrn-secret runtime
 ```
 
@@ -342,8 +363,12 @@ The frame takes the desktop's colours from the current Omarchy theme
 theme's light or dark. Off Omarchy it follows the system's. Radicale's own page is left out: it only
 makes and renames calendars, which xrncal does, and wants the calendar password every time.
 
-`Ctrl+1`…`Ctrl+9` go to the first nine pages (Search has `Ctrl+K` instead), `Ctrl+R` or
+`Ctrl+1`…`Ctrl+9` go to Server, Today, Review, Apps, Habits, Blocks, Home, Insta and Photos (Search has `Ctrl+K`), `Ctrl+F` finds words on
+the open page (`Enter` and `Shift+Enter` go through the matches, `Esc` closes; Insta takes it to its own search), `Ctrl+R` or
 `F5` reloads one (`Ctrl+Shift+R` without the cache), `Alt+←` `Alt+→` go back and forward, `Ctrl+=` `Ctrl+-` `Ctrl+0` zoom and `Ctrl+Q` quits.
+A page in full screen has the whole window and keeps all of these for itself: an xrnlrn drill is
+answered with the desktop's own shortcuts, `Super+W` among them, which the window has the compositor
+hold back until the drill ends.
 `xrnhub --page=today` opens a page, in the window already open if there is one, and
 `xrnhub --open=/xrnimg/#search/beach` one of them at an address of its own; the launcher entry has
 Today, Review and Server as actions.
@@ -409,18 +434,25 @@ changes nothing if they fail, then copies `xrnhub.py`, `hublib/` and
 `web/` across, sets up the runit service on first use and restarts it after that. The hub's own data
 stays in `~/xrnhub/data` on the server.
 
+A request still being answered after 20 seconds is written to the log with the stack of the thread
+working on it (`server/hublib/stuck.py`), and again every ten minutes while it goes on. For a hub
+stuck somewhere else, `kill -USR1 <its pid>` writes every thread's stack to the log.
+
+`tools/year_book.py` makes a year into an A4 book, two pages a month, of xrnimg's photos, the songs of the day
+and the habits. It runs on the laptop with a read-only token and sends nothing; its first lines say how.
+
 ### How it fits together
 
 The hub runs on the same machine as the services it shows, so it reads their files: xrnloop's
 SQLite, xrnrule's, xrnwal's, xrnhome's, xrnmail's and xrnmark's JSON, xrnimg's photo index,
-Radicale's calendars and xrnins' song list, and it counts xrnnote's, xrnmoni's and xrndocs's files
-without opening them. Of xrncards it reads only how many cards were answered each day.
+Radicale's calendars and xrnins' song list, and it counts xrnnote's, xrnmoni's and xrndoc's files
+without opening them. Of xrnlrn it reads its decks' names and counts and what was done each day, not the cards.
 That needs no stored password and adds no load to them, and `server/hublib/sources.py` is the only
 file that knows those formats. A service that isn't set up, or a file that won't parse, reads as
 empty: the page shows less and doesn't fall over. Apps can also report to the hub
 (`POST /api/events`, such as xrnmail saying how many emails it's holding), and xrnfit posts health
 to `POST /api/health`, which the hub keeps in `hub.sqlite`; `POST /api/health/delete` takes one
-record back out, such as a guest's weighing. xrnkey, the keyboard, has no network, so the hub
+record back out, such as a guest's weighing or a night the watch made up. xrnkey, the keyboard, has no network, so the hub
 keeps its releases (`data/update/xrnkey/`, which its release script fills) and its personal words
 (`/api/keyboard/words`, which the phone app and the laptop's `xk-sync` sync with): see
 [docs/design.md](docs/design.md), "The keyboard".
@@ -442,7 +474,8 @@ monitor, the phone app's alerts, the API and security.
   was installed); Zen's extensions report none.
 - Health counts one source a day for each measure, so a day that changed source shows one source's
   figures. Steps, distance and active energy are the exception since 1 Dec 2026: each quarter hour
-  counts whichever of the watch and the phone counted more. Distance and active energy are kept and served by the API, but no page draws them.
+  counts whichever of the watch and the phone counted more. Distance and active energy are
+  small figures under Today's steps; no page draws them over time.
 - Health keeps calendar days, so between midnight and the habit day's start (3:00 by default) the
   pages show yesterday's health beside yesterday's habits.
 - The hub stores no calendar password, so it can't add events or log time.
@@ -450,7 +483,7 @@ monitor, the phone app's alerts, the API and security.
 ## Tests
 
 ```sh
-cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_search test_launcher test_deploy
+cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_piano test_search test_stuck test_launcher test_weather test_wx test_wallet test_deploy test_year_book
 cd android && ./gradlew :app:testDebugUnitTest
 node --test tests/web/*.test.mjs    # the Search page's and the search panel's rules, without a browser
 cd desktop && npm test && npm run test:window
@@ -469,3 +502,4 @@ The pages, the phone app and the laptop app are set in MiSans by Xiaomi, used un
 font licence (free for commercial use when the software notes that it uses MiSans). The font files,
 in `web/fonts/` and `android/app/src/main/res/font/`, are not covered by this repository's licence.
 https://hyperos.mi.com/font/en/
+The phone app's numbers are a font of their own, `xrn_hand.ttf`, drawn for the xrn apps.

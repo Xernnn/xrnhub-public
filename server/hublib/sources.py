@@ -11,6 +11,7 @@ the sentence that buys extra minutes, and they stay here.
 """
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -18,6 +19,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from . import ical
+from .machine import home_folder
 
 MAX_ICS = 1024 * 1024  # one event; anything bigger isn't a calendar entry
 CAL_REFRESH_S = 300
@@ -26,6 +28,7 @@ CAL_MEMO_SIZE = 16  # the same few ranges are asked for over and over between sw
 MARK_ROOTS = {"toolbar": "Toolbar", "menu": "Menu", "other": "Other", "mobile": "Mobile"}
 MARK_DEPTH = 1000
 MARK_GONE_MS = 30 * 86400 * 1000  # xrnmark-sync's DEVICE_GONE_MS
+RATES_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 RACY_S = 2  # a file read this soon after it changed may change again under the same mtime
 
 
@@ -52,7 +55,7 @@ class Sources:
         self._rule_log = None  # (device, inode, bytes read, the last line read, the events in them)
 
     def path(self, service, *parts):
-        return os.path.join(self.home, f"{service}-sync", "data", "users", self.user, *parts)
+        return os.path.join(home_folder(self.home, f"{service}-sync"), "data", "users", self.user, *parts)
 
     def cached_json(self, path):
         """A parsed file, read again only when it changes; xrnrule's is big and asked for often."""
@@ -193,6 +196,21 @@ class Sources:
         data = (doc or {}).get("data") if isinstance(doc, dict) else None
         return data if isinstance(data, dict) else {}
 
+    def exchange_rates(self):
+        """The newest day's exchange rates xrnwal-sync has: {"date", "source", "usd": {code: units per
+        US dollar}}, a file a day for every user (rates aren't anyone's). None before the first. A day
+        whose file can't be read gives way to the one before it."""
+        folder = os.path.join(home_folder(self.home, "xrnwal-sync"), "data", "rates")
+        try:
+            days = sorted((n for n in os.listdir(folder) if RATES_FILE.fullmatch(n)), reverse=True)
+        except OSError:
+            return None
+        for name in days[:7]:
+            doc = self.cached_json(os.path.join(folder, name))
+            if isinstance(doc, dict) and isinstance(doc.get("usd"), dict) and doc["usd"]:
+                return {"date": name.removesuffix(".json"), "source": doc.get("source"), "usd": doc["usd"]}
+        return None
+
     # ---- xrntube ------------------------------------------------------------------------------
 
     def channel_count(self):
@@ -271,6 +289,66 @@ class Sources:
                     found.append({"id": f"{device}/{i}", "title": title if isinstance(title, str) else "",
                                   "url": tab["url"], "device": name if isinstance(name, str) else "", "seen": seen})
         return found
+
+    # ---- xrnlrn ------------------------------------------------------------------------------
+
+    def card_decks(self):
+        """(the day they are of, [deck]): what xrnlrn-sync last wrote down of each deck, in its order there:
+        its name with those over it ("Languages::Japanese"), its cards and what is left of that day, each with the
+        decks' under it."""
+        rows = self._cards("SELECT deck, name, day, cards, new, learning, due FROM decks_today ORDER BY name COLLATE NOCASE, deck")
+        return rows[0][2] if rows else None, [
+            dict(zip(("id", "name", "cards", "new", "learning", "due"), (*r[:2], *r[3:]))) for r in rows]
+
+    def card_days(self, first, last):
+        """The lines of xrnlrn's `days` from [first] to [last], oldest first. Its days start at its own day
+        start in the owner's zone, and count only the decks that count. A day nothing was open on has no line."""
+        return [dict(zip(("day", "answered", "new", "again", "ms", "dueLeft", "newLeft"), r), done=bool(r[7])) for r in self._cards(
+            "SELECT day, answered, new, again, ms, dueLeft, newLeft, done FROM days WHERE day BETWEEN ? AND ? ORDER BY day",
+            first.isoformat(), last.isoformat())]
+
+    def card_rounds(self, first, last):
+        """{day: how many practice rounds were gone through on it}: a minute, a stage or a week's race of a
+        course, which xrnlrn keeps as `run` records and not as answers. A lesson's questions are answers.
+        A step of the day (since xrnlrn 0.12.0) is one too: each device keeps how many it did on which day,
+        for 60 days."""
+        zero = date(1970, 1, 1)
+        rounds = {(zero + timedelta(days=day)).isoformat(): n for day, n in self._cards(
+            "SELECT json_extract(body, '$.day[0]') AS day, COUNT(*) FROM records WHERE kind='run' AND deleted IS NULL "
+            "AND gone IS NULL AND purged=0 AND day BETWEEN ? AND ? GROUP BY day",
+            (first - zero).days, (last - zero).days)}
+        for (days,) in self._cards(
+                "SELECT json_extract(body, '$.stepDays' || d.name || '[0]') FROM records, "
+                "(SELECT 'Phone' AS name UNION SELECT 'Laptop') AS d WHERE kind='settings' AND id='owner'"):
+            try:
+                kept = json.loads(days or "{}")
+            except ValueError:
+                continue
+            for day, n in kept.items() if isinstance(kept, dict) else ():
+                if day.isdigit() and type(n) is int and n > 0 and (first - zero).days <= int(day) <= (last - zero).days:
+                    name = (zero + timedelta(days=int(day))).isoformat()
+                    rounds[name] = rounds.get(name, 0) + n
+        return rounds
+
+    def cards_db(self):
+        """xrnlrn's database for this user. xrnlrn was xrncards until 2026-12-16: until its deploy has moved
+        ~/xrncards-sync to ~/xrnlrn-sync, only the old folder has it."""
+        path = self.path("xrnlrn", "cards.sqlite")
+        old = self.path("xrncards", "cards.sqlite")
+        return old if not os.path.exists(path) and os.path.exists(old) else path
+
+    def _cards(self, sql, *values):
+        path = self.cards_db()
+        if not os.path.exists(path):
+            return []
+        try:
+            db = open_read_only(path)
+            try:
+                return db.execute(sql, values).fetchall()
+            finally:
+                db.close()
+        except (Unreadable, sqlite3.Error):
+            return []
 
     # ---- xrnimg (for search) -----------------------------------------------------------------
 
@@ -523,6 +601,7 @@ class CalendarIndex:
                     "start": lo,
                     "end": hi,
                     "allDay": ev["all_day"],
+                    "uid": ev.get("uid", ""),
                     "title": ev["title"],
                     "calendar": cal.get("name", ev["calendar"]),
                     "color": cal.get("color"),

@@ -23,6 +23,15 @@
   </aside>
   <!-- The pages are drawn over this sheet, exactly; it shows through only around their corners, and
        holds the panels when there is no page to show. -->
-  <main id="sheet"><div id="content"></div></main>
+  <div class="stage">
+    <div id="find" role="search" hidden>
+      <input id="find-text" type="text" maxlength="200" aria-label="Find on the page" autocomplete="off" spellcheck="false">
+      <span id="find-count" aria-live="polite"></span>
+      <button type="button" id="find-back" class="icon-button" aria-label="Previous"></button>
+      <button type="button" id="find-next" class="icon-button" aria-label="Next"></button>
+      <button type="button" id="find-close" class="icon-button" aria-label="Close"></button>
+    </div>
+    <main id="sheet"><div id="content"></div></main>
+  </div>
 </body>
 </html>

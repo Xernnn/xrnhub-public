@@ -7,7 +7,7 @@ import { linkFor, pieces, readHash, searchHash } from "../../web/search-links.js
 import { showSearch, stopSearch } from "../../web/search.js";
 
 const HABIT = "0123456789abcdef0123456789abcdef";
-const href = (open, q = "dent") => linkFor(open, q)?.href ?? null;
+const href = (open) => linkFor(open)?.href ?? null;
 const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
 test("each target has one way to open", () => {
@@ -23,7 +23,11 @@ test("each target has one way to open", () => {
   assert.equal(href({ app: "xrnloop", verb: "habit", id: HABIT }), `/xrnloop/#/habit/${HABIT}`);
   assert.equal(href({ app: "xrnins", verb: "song", id: "7" }), "/xrnins/#song/7");
   assert.equal(href({ app: "xrnins", verb: "page" }), "/xrnins/");
-  assert.equal(href({ app: "xrnwal", verb: "bill", id: "12" }, "a/b"), "#search/a%2Fb/bill/12");
+  assert.equal(href({ app: "xrnrule", verb: "page" }), "/xrnrule/");
+  assert.equal(href({ app: "xrnlrn", verb: "page" }), "/xrnlrn/");
+  assert.equal(href({ app: "xrnwal", verb: "bill", id: "12" }), "/xrnwal/#/bill/12");
+  assert.equal(href({ app: "xrnwal", verb: "account", id: "3" }), "/xrnwal/#/accounts/3");
+  assert.equal(href({ app: "xrnwal", verb: "plan", id: "2" }), "/xrnwal/#/savings/2");
   assert.deepEqual(linkFor({ app: "web", verb: "open", url: "https://a.example/x?y=1" }), { href: "https://a.example/x?y=1", outside: true });
 });
 
@@ -32,7 +36,8 @@ test("what isn't one of those opens nothing", () => {
     "ftp://a.example", "https://", "//a.example", "/xrnhub/", "about:blank", `https://a.example/${"x".repeat(9000)}`, 7, null, undefined]) {
     assert.equal(href({ app: "web", verb: "open", url }), null, String(url).slice(0, 40));
   }
-  for (const open of [null, undefined, "xrnwal bill", {}, { app: "xrnwal", verb: "delete", id: "1" }, { app: "xrnwal", verb: "bill", id: "1/2" },
+  for (const open of [null, undefined, "xrnwal bill", {}, { app: "xrnwal", verb: "delete", id: "1" }, { app: "xrnwal", verb: "bill", id: "1/2" }, { app: "xrnwal", verb: "bill", id: "a1" },
+    { app: "xrnwal", verb: "plan", id: "1234567890123456" },
     { app: "xrnwal", verb: "bill", id: 1 }, { app: "xrnimg", verb: "album", id: "../x" }, { app: "xrnimg", verb: "place", id: "x" },
     { app: "xrnimg", verb: "day", day: "today" }, { app: "xrnimg", verb: "search", q: " " }, { app: "xrnhome", verb: "item", id: "a b" },
     { app: "xrncal", verb: "event", uid: "a\nb", at: "2026-12-16" }, { app: "xrncal", verb: "event", uid: "a", at: "2026-12-16&x=1" },
@@ -41,15 +46,13 @@ test("what isn't one of those opens nothing", () => {
   }
 });
 
-test("the address holds the search and what is open over it", () => {
-  for (const q of ["", "dent", "a/b#c?d%20", "Đà Lạt 🎂", "100%"]) {
-    assert.deepEqual(readHash(searchHash(q)), { q, sheet: null });
-    assert.deepEqual(readHash(searchHash(q, { kind: "bill", id: "12" })), { q, sheet: { kind: "bill", id: "12" } });
-  }
+test("the address holds the search", () => {
+  for (const q of ["", "dent", "a/b#c?d%20", "Đà Lạt 🎂", "100%"]) assert.deepEqual(readHash(searchHash(q)), { q });
   assert.equal(searchHash(""), "#search");
-  assert.deepEqual(readHash("#search/%E0%A4%A/bill/%"), { q: "", sheet: null });
-  assert.deepEqual(readHash("#search/x/delete/1"), { q: "x", sheet: null });
-  assert.deepEqual(readHash("#today"), { q: "", sheet: null });
+  assert.deepEqual(readHash("#search/%E0%A4%A/bill/%"), { q: "" });
+  // An address from before the wallet had a page: the search alone.
+  assert.deepEqual(readHash("#search/x/bill/1"), { q: "x" });
+  assert.deepEqual(readHash("#today"), { q: "" });
   assert.equal(readHash(`#search/${"x".repeat(500)}`).q.length, 200);
 });
 
@@ -174,7 +177,7 @@ test("+N shows the rest of one source", async () => {
   await pause(10);
   assert.equal(asked.at(-1), "api/v1/search?q=dent&source=money&limit=50");
   assert.equal(view.byClass("find-more").length, 0);
-  assert.equal(rows().filter((el) => el.getAttribute("href")?.startsWith("#search/dent/bill/")).length, 9); // with Top's
+  assert.equal(rows().filter((el) => el.getAttribute("href")?.startsWith("/xrnwal/#/bill/")).length, 9); // with Top's
 });
 
 test("an older answer doesn't replace a newer one", async () => {
@@ -199,35 +202,20 @@ test("nothing found, and no server", async () => {
   assert.equal(view.byClass("find-none")[0].textContent, "Offline");
 });
 
-test("a bill opens over the page, and closing it goes back to the search", async () => {
+test("a bill opens in the wallet's own page", async () => {
   await type("dent");
-  answers(async () => ({ currency: "AUD", transactions: [{
-    id: 1, at: "2026-12-02T12:00:00+11:00", type: "expense", amountCents: 12450, currency: "AUD", category: "Teeth", parentCategory: "Health",
-    account: "Card", note: "<i>Dental</i> clean", tags: ["claimable"] }] }));
-  rows().find((el) => el.getAttribute("href") === "#search/dent/bill/1").click();
-  await pause(10);
-  assert.equal(asked.at(-1), "api/v1/money/transactions?id=1");
-  const dialog = document.body.children.find((el) => el.tagName === "DIALOG");
-  assert.equal(dialog.all((el) => el.tagName === "H2")[0].textContent, "<i>Dental</i> clean");
-  assert.match(dialog.byClass("find-amount")[0].textContent, /^−\$124\.50$/);
-  assert.deepEqual(dialog.byClass("find-fact").map((el) => el.children[1].textContent).slice(1), ["Health · Teeth", "Card", "claimable"]);
-  dialog.close();
-  await pause(1);
-  assert.equal(location.hash, "#search/dent");
-  assert.equal(document.body.children.length, 1);
-  assert.equal(view.byClass("find-title").length > 0, true); // what was found is still there
+  const link = rows().find((el) => el.getAttribute("href") === "/xrnwal/#/bill/1");
+  assert.ok(link, "the bill's row");
+  assert.equal(link.getAttribute("target"), null); // the window shows the Wallet page in place of this one
 });
 
-test("Back closes the sheet and keeps the search", async () => {
+test("an old address with a bill on it shows the search alone, and asks for nothing more", async () => {
   await type("dent");
   const before = asked.length;
-  answers(async () => ({ currency: "AUD", transactions: [] }));
   visit("#search/dent/bill/1");
   await pause(10);
-  visit("#search/dent");
-  await pause(10);
   assert.equal(document.body.children.length, 1);
-  assert.deepEqual(asked.slice(before), ["api/v1/money/transactions?id=1"]);
+  assert.deepEqual(asked.slice(before), []);
 });
 
 test("it asks again while the server is still reading", async () => {

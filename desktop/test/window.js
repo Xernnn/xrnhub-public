@@ -2,16 +2,18 @@
 // Starts the desktop app for real, headless, against the hub's made-up server (tests/demo_server.py),
 // and checks it through Chromium's debugging port: setting up signs every page in, the sidebar and
 // the hub's own tabs follow each other, an old #nudges address lands on Today, a nudge card's menu
-// turns its rule off and Today's list turns it on, links between pages switch pages, a password box is answered
+// turns its rule off and Today's list turns it on, Ctrl+F finds words on the open page, links between pages switch pages, a password box is answered
 // with the kept password, a second start hands its page (or an address of the window's own) to the first,
 // Search finds the hub's data and, through a stand-in helper, this laptop's mail, the sign-in outlasts a
 // restart, and a server that has gone shows a panel rather than Chromium's error page. Then, with
 // a device login in a made-up xrn-secret folder: setting up asks only the address, the pages are
-// signed in by the token with no cookie and no password kept, a revoked one stops at once without
-// locking the address out, and signing out holds the token back until setting up again. Last, with
-// stand-ins for the Documents and Cards pages: one isolated from other windows opens and saves a file,
-// one with something unsaved asks before it is loaded again, signed out or closed with the window, and
-// what a page sends as it closes still arrives.
+// signed in by the token with no cookie and no password kept, one that doesn't reach xrnwal leaves
+// only the Wallet to its own sign-in form, a revoked one stops at once without locking the address
+// out, and signing out holds the token back until setting up again. Last, with stand-ins for the
+// Documents, Cards and Wallet pages: the Wallet opens on its Home signed in by the window's session,
+// one isolated from other windows opens and saves a file, one with something unsaved asks
+// before it is loaded again, signed out or closed with the window, one in full screen has the whole
+// window and its keys, and what a page sends as it closes still arrives.
 //
 //   npm run test:window
 //
@@ -198,7 +200,9 @@ async function main() {
   const password = fs.readFileSync(path.join(demoFolder, 'password'), 'utf8').trim()
 
   const debugPort = await freePort()
-  const first = launch(debugPort)
+  const appPort = await freePort()
+  const first = launch(debugPort, [`--inspect=127.0.0.1:${appPort}`])
+  const app = (await until('the app itself', () => targets(appPort)))[0]
   let shell = await shellTarget(debugPort)
   let side = await until('the set-up panel', async () => {
     const s = await sidebar(shell)
@@ -274,7 +278,7 @@ async function main() {
 
   // Nudges is a tab no more, here or in the hub's own header; an old #nudges address shows Today.
   assert.deepEqual(await evaluate(shell, '[...document.querySelectorAll(".item")].map(item => item.dataset.page)'),
-    ['server', 'today', 'review', 'apps', 'search', 'habits', 'blocks', 'home', 'insta', 'photos', 'notes', 'documents', 'cards'])
+    ['server', 'today', 'review', 'apps', 'search', 'habits', 'blocks', 'home', 'insta', 'photos', 'notes', 'documents', 'cards', 'wallet'])
   assert.equal(await evaluate(hub, 'document.querySelector(\'a[href="#nudges"]\')'), null)
   await evaluate(hub, 'location.hash = "#nudges"')
   await until('Today from #nudges', async () => (await sidebar(shell)).current === 'today' &&
@@ -312,6 +316,50 @@ async function main() {
   // The hub's header (its tabs, its links, the down count) is the sidebar's job here.
   assert.equal(await evaluate(hub, 'getComputedStyle(document.querySelector(".frame > .top")).display'), 'none')
   ok('the hub page\'s own header is hidden beside the sidebar')
+
+  // Ctrl+F: a bar over the page, whose matches are counted and gone through; leaving the page closes it.
+  // The keys go in through the app itself: ones from the debugging port don't pass by its shortcuts.
+  const typed = (where, key, ...modifiers) => evaluate(app, `(() => {
+    const { webContents } = process.mainModule.require('electron')
+    const contents = webContents.getAllWebContents().find(c => c.getURL().startsWith(${JSON.stringify(where)}))
+    for (const type of ['keyDown', ...(${JSON.stringify(key)} === 'Enter' ? ['char'] : []), 'keyUp']) contents.sendInputEvent({ type, keyCode: ${JSON.stringify(key)}, modifiers: ${JSON.stringify(modifiers)} })
+    return true
+  })()`)
+  const bar = () => evaluate(shell, `({
+    open: !document.getElementById('find').hidden, count: document.getElementById('find-count').textContent,
+    typing: document.activeElement === document.getElementById('find-text')
+  })`)
+  await evaluate(hub, `document.querySelector('.page-title').insertAdjacentHTML('afterend', '<p id="words">quince, quince and one more Quince</p>'), true`)
+  await typed(`${server}/xrnhub/`, 'f', 'control')
+  await until('the find bar', async () => { const b = await bar(); return b.open && b.typing })
+  const type = words => evaluate(shell, `(() => {
+    const box = document.getElementById('find-text')
+    box.value = ${JSON.stringify(words)}
+    box.dispatchEvent(new Event('input'))
+    return true
+  })()`)
+  await type('quince')
+  await until('the first of three', async () => (await bar()).count === '1/3')
+  drawn = await frame()
+  await until('the page under the bar', () => evaluate(hub, `innerHeight === ${drawn.height}`))
+  await typed('file:', 'Enter')
+  await until('the second', async () => (await bar()).count === '2/3')
+  await typed('file:', 'Enter', 'shift')
+  await until('the first again', async () => (await bar()).count === '1/3')
+  await type('no such words')
+  await until('none', async () => (await bar()).count === '0/0')
+  await type('quince')
+  await until('three again', async () => (await bar()).count === '1/3')
+  await typed('file:', 'Escape')
+  await until('the bar closed', async () => !(await bar()).open)
+  assert.equal(await evaluate(hub, 'getSelection().toString()'), 'quince', 'the match stays selected')
+  await typed(`${server}/xrnhub/`, 'f', 'control')
+  await until('the bar again', async () => (await bar()).open)
+  await evaluate(shell, 'document.querySelector(\'.item[data-page="habits"]\').click(), true')
+  await until('it closed with the page left', async () => (await sidebar(shell)).current === 'habits' && !(await bar()).open)
+  await evaluate(shell, 'document.querySelector(\'.item[data-page="review"]\').click(), true')
+  await until('Review', async () => (await sidebar(shell)).current === 'review')
+  ok('Ctrl+F finds words on the open page, counts them and goes through them')
 
   // A link to another page shows that page instead; another site never opens inside.
   await evaluate(hub, 'location.hash = "#review"; location.href = "/xrnloop/"; true')
@@ -569,7 +617,7 @@ async function deviceLogin(ok) {
   const demoFolder = path.join(scratch, 'demo-device')
   const demo = start('python3', [path.join(REPO, 'tests', 'demo_server.py'), demoFolder, '--port', String(port)], {})
   await until('the second demo server', async () => (await fetch(`http://127.0.0.1:${port}/xrnhub/health`)).ok)
-  const { server, logins, stop } = await withPages(`http://127.0.0.1:${port}`)
+  const { server, logins, wallet, stop } = await withPages(`http://127.0.0.1:${port}`)
   const password = fs.readFileSync(path.join(demoFolder, 'password'), 'utf8').trim()
   const headerFolder = path.join(scratch, 'runtime', 'xrn-secret')
   const id = makeDeviceLogin(demoFolder, headerFolder, ['xrnhub', 'xrnloop'])
@@ -607,14 +655,32 @@ async function deviceLogin(ok) {
   assert.equal(await evaluate(hub, 'typeof window.xrnhubMail'), 'undefined', 'no helper, no call to it')
   ok('with a device login, setting up asks only the address, and the pages are signed in with no cookie and no password')
 
-  for (const [page, at] of [['documents', '/xrndocs/'], ['cards', '/xrncards/']]) {
+  for (const [page, at] of [['documents', '/xrndoc/'], ['cards', '/xrnlrn/'], ['wallet', '/xrnwal/']]) {
     await evaluate(shell, `document.querySelector('.item[data-page="${page}"]').click(), true`)
     await until(`${page} drawn`, async () => evaluate(await pageTarget(debugPort, `${server}${at}`), 'document.readyState === "complete" && typeof save === "function"'))
   }
-  assert.deepEqual([...new Set(logins.map(([service]) => service))].sort(), ['xrncards', 'xrndocs'])
-  assert.ok(logins.every(([, sentLogin]) => sentLogin?.startsWith(['Bearer xrndev', id, ''].join('_'))), 'Documents and Cards carry the token')
+  const token = ['Bearer xrndev', id, ''].join('_')
+  const walletPage = await pageTarget(debugPort, `${server}/xrnwal/`)
+  await until('the Wallet on its Home', () => evaluate(walletPage, 'window.opened === "home"'))
+  assert.deepEqual([...new Set(logins.map(([service]) => service))].sort(), ['xrndoc', 'xrnlrn', 'xrnwal'])
+  assert.ok(logins.every(([, sentLogin]) => sentLogin?.startsWith(token)), 'Documents, Cards and the Wallet carry the token')
+  assert.ok(logins.some(([service, , , asked, client]) => service === 'xrnwal' && asked === 'state' && client === 'xrnwal-web'), 'the Wallet asked for the wallet')
+  ok('Documents, Cards and the Wallet are signed in by the device login too, and the Wallet opens on its Home')
+
+  // A device login that doesn't name xrnwal, made before the Wallet's page: xrnwal-sync answers 403,
+  // and the Wallet alone goes back to the cookie. A window on a device login has none, so the Wallet
+  // shows its own sign-in form; the window stays signed in, and the other pages keep the token.
+  wallet.refuses = true
+  logins.length = 0
+  await evaluate(walletPage, 'setTimeout(() => location.reload()), true')
+  await until('the Wallet asked again with no token', () => logins.some(([service, sentLogin, , asked]) => service === 'xrnwal' && asked === 'state' && sentLogin === null))
+  await until('the Wallet\'s own sign-in form', () => evaluate(walletPage, 'window.opened === "signin"'))
+  await until('Documents loaded again', () => logins.some(([service]) => service === 'xrndoc'))
+  assert.ok(logins.filter(([service]) => service !== 'xrnwal').every(([, sentLogin]) => sentLogin?.startsWith(token)), 'the other pages keep the token')
+  assert.notEqual((await sidebar(shell)).status, 'Signed out')
+  wallet.refuses = false
   await evaluate(shell, 'document.querySelector(\'.item[data-page="today"]\').click(), true')
-  ok('Documents and Cards are signed in by the device login too')
+  ok('a device login that doesn\'t reach xrnwal leaves the Wallet to its own sign-in form, and the rest signed in')
 
   // Started again: on the token at once, with nothing to sign in.
   for (const target of await targets(debugPort)) await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`).catch(() => {})
@@ -673,15 +739,23 @@ async function deviceLogin(ok) {
 }
 
 /**
- * Stand-ins for the Documents and Cards pages, before a demo server that has neither: they answer with
- * the header xrndocs sends (its page in a browsing group of its own), save a made-up file, hold
- * something unsaved when told to, and send a last request as they close. The server takes its time over
- * that one. Resolves to the server, what it was sent and the login each request carried.
+ * Stand-ins for the Documents, Cards and Wallet pages, before a demo server that has none of them: they
+ * answer with the header xrndoc sends (its page in a browsing group of its own), save a made-up file,
+ * hold something unsaved when told to, and send a last request as they close. The server takes its time
+ * over that one. The Wallet starts as xrnwal's page does: it asks for the wallet (GET state, with its
+ * X-Xrn-Client), which a device login or the session cookie opens, and draws Home on 200 or its own
+ * sign-in form on 401 or 403 (`opened`). With `wallet.refuses`, a device login gets xrnwal-sync's 403
+ * for one that doesn't name xrnwal. Resolves to the server, what it was sent, and for each request the
+ * page, the login, the cookies, what it asked for and its X-Xrn-Client.
  */
 async function withPages(demo) {
   const sent = []
   const logins = []
-  const page = `<!doctype html><meta charset="utf-8"><title>A made-up page</title><script>
+  const wallet = { refuses: false }
+  const startUp = `fetch('state', { headers: { 'X-Xrn-Client': 'xrnwal-web' }, cache: 'no-store', credentials: 'same-origin' })
+      .then(r => { window.opened = r.status === 200 ? 'home' : 'signin' })`
+  const page = name => `<!doctype html><meta charset="utf-8"><title>A made-up page</title><script>
+    ${name === 'xrnwal' ? startUp : ''}
     addEventListener('beforeunload', e => { if (window.unsaved) e.preventDefault() })
     addEventListener('pagehide', () => fetch('api/last', { method: 'POST', body: document.title, keepalive: true }))
     window.save = () => {
@@ -693,7 +767,7 @@ async function withPages(demo) {
       return true
     }</script><p>Made up</p>`
   const server = http.createServer((request, reply) => {
-    const own = /^\/(xrndocs|xrncards)\/(api\/last)?$/.exec(request.url)
+    const own = /^\/(xrndoc|xrnlrn|xrnwal)\/(api\/last|state)?$/.exec(request.url)
     if (!own) {
       const onward = http.request(`${demo}${request.url}`, { method: request.method, headers: request.headers }, answer => {
         reply.writeHead(answer.statusCode, answer.headers)
@@ -702,17 +776,29 @@ async function withPages(demo) {
       onward.on('error', () => reply.destroy())
       return void request.pipe(onward)
     }
-    logins.push([own[1], request.headers.authorization ?? null])
+    const [, name, asked = ''] = own
+    const login = request.headers.authorization ?? null
+    const cookie = request.headers.cookie ?? ''
+    const client = request.headers['x-xrn-client'] ?? null
+    logins.push([name, login, cookie, asked, client])
+    if (asked === 'state') {
+      if (name !== 'xrnwal') return void reply.writeHead(404).end()
+      // xrnwal-sync: a device login opens the wallet, or 403s when it doesn't name xrnwal; the cookie
+      // counts only with the page's X-Xrn-Client.
+      const device = login?.startsWith('Bearer ')
+      const status = device ? (wallet.refuses ? 403 : 200) : client === 'xrnwal-web' && /(^|; )xrn_session=/.test(cookie) ? 200 : 401
+      return void reply.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end('{}')
+    }
     let body = ''
     request.on('data', chunk => { body += chunk })
     request.on('end', () => setTimeout(() => {
-      if (own[2]) sent.push(own[1])
+      if (asked) sent.push(name)
       reply.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cache-Control': 'no-store' })
-      reply.end(own[2] ? 'ok' : page)
-    }, own[2] ? 700 : 0))
+      reply.end(asked ? 'ok' : page(name))
+    }, asked ? 700 : 0))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { server: `http://127.0.0.1:${server.address().port}`, sent, logins, stop: () => { server.close(); server.closeAllConnections() } }
+  return { server: `http://127.0.0.1:${server.address().port}`, sent, logins, wallet, stop: () => { server.close(); server.closeAllConnections() } }
 }
 
 /** A page with something unsaved: it stays until the window has asked, and may be left. */
@@ -722,7 +808,7 @@ async function unsaved(ok) {
   const demo = start('python3', [path.join(REPO, 'tests', 'demo_server.py'), demoFolder, '--port', String(port)], {})
   await until('the third demo server', async () => (await fetch(`http://127.0.0.1:${port}/xrnhub/health`)).ok)
   const password = fs.readFileSync(path.join(demoFolder, 'password'), 'utf8').trim()
-  const { server, sent, stop } = await withPages(`http://127.0.0.1:${port}`)
+  const { server, sent, logins, stop } = await withPages(`http://127.0.0.1:${port}`)
   const environment = { ...env, XRNHUB_DESKTOP_DATA: path.join(scratch, 'profile-unsaved'), XRNHUB_DESKTOP_HELPER: '' }
   let debugPort = await freePort()
   let app = launch(debugPort, [], environment)
@@ -744,12 +830,40 @@ async function unsaved(ok) {
   }
   const asked = () => (fs.existsSync(`${leaveFile}.asked`) ? fs.readFileSync(`${leaveFile}.asked`, 'utf8').trim().split('\n') : [])
 
-  let documents = await open('documents', '/xrndocs/')
+  // The Wallet, last in the sidebar, is xrnwal-sync's own page: the window's session cookie reaches it,
+  // and no password goes with it.
+  const walletPage = await open('wallet', '/xrnwal/')
+  await until('the Wallet on its Home', () => evaluate(walletPage, 'window.opened === "home"'))
+  const wallet = logins.filter(([service]) => service === 'xrnwal')
+  assert.ok(wallet.length > 0 && wallet.every(([, sentLogin, cookie]) => sentLogin === null && /(^|; )xrn_session=/.test(cookie)),
+    JSON.stringify(wallet.map(([service, sentLogin, cookie]) => [service, sentLogin, cookie.replace(/=[^;]*/g, '=…')])))
+  assert.ok(wallet.some(([, , , asked, client]) => asked === 'state' && client === 'xrnwal-web'), 'the Wallet asked for the wallet')
+  ok('the Wallet opens at /xrnwal/ on its Home, signed in by the window\'s session, with no password')
+
+  let documents = await open('documents', '/xrndoc/')
   assert.equal(await evaluate(documents, 'getComputedStyle(document.documentElement, "::-webkit-scrollbar").width'), '10px', 'the window\'s own style reached it')
   await evaluate(documents, 'save()')
   await until('the file', () => fs.existsSync(path.join(savedFolder, 'Lease 2026.pdf')))
   assert.equal(fs.readFileSync(path.join(savedFolder, 'Lease 2026.pdf'), 'utf8'), '%PDF-1.7 made up')
   ok('a page in a browsing group of its own (Documents) opens in the window, and saves a file')
+
+  // A drill on the Cards page goes to full screen and asks for every key: it has the whole window
+  // then, and the sheet again afterwards, also when another page comes to the front meanwhile.
+  const cards = await open('cards', '/xrnlrn/')
+  const size = async of => `${await evaluate(of, '[innerWidth, innerHeight]')}`
+  const onSheet = await size(cards)
+  const fill = () => evaluate(cards, 'document.documentElement.requestFullscreen().then(() => navigator.keyboard.lock()).then(() => "locked")')
+  assert.notEqual(onSheet, await size(shell))
+  assert.equal(await fill(), 'locked')
+  await until('the whole window', async () => (await size(cards)) === (await size(shell)))
+  await evaluate(cards, 'navigator.keyboard.unlock(), document.exitFullscreen()')
+  await until('the sheet again', async () => (await size(cards)) === onSheet)
+  await fill()
+  await until('the whole window again', async () => (await size(cards)) === (await size(shell)))
+  documents = await open('documents', '/xrndoc/')
+  await until('the page out of full screen', () => evaluate(cards, 'document.fullscreenElement === null'))
+  assert.equal(await size(documents), onSheet)
+  ok('a page in full screen has the whole window and its keys, until it leaves or another is shown')
 
   // Loaded again: at once when nothing is unsaved, else only once the answer is to leave.
   await evaluate(documents, 'window.before = true')
@@ -770,13 +884,13 @@ async function unsaved(ok) {
 
   // From another page: signing out and closing the window bring it to the front and ask.
   fs.writeFileSync(leaveFile, 'stay')
-  documents = await pageTarget(debugPort, `${server}/xrndocs/`)
+  documents = await pageTarget(debugPort, `${server}/xrndoc/`)
   await evaluate(documents, 'window.unsaved = window.before = true')
-  await open('cards', '/xrncards/')
+  await open('cards', '/xrnlrn/')
   assert.equal(await evaluate(shell, 'window.xrnhub.signOut()'), false)
   assert.equal((await sidebar(shell)).current, 'documents', 'shown as it is asked about')
   assert.equal(await evaluate(documents, 'window.before'), true)
-  await open('cards', '/xrncards/')
+  await open('cards', '/xrnlrn/')
   app.kill('SIGTERM')
   await until('the question', () => asked().length === 4)
   await sleep(500)
@@ -790,7 +904,7 @@ async function unsaved(ok) {
   sent.length = 0
   await evaluate(shell, 'window.xrnhub.signOut()')
   await until('the set-up panel after signing out', async () => (await sidebar(shell)).panel === 'Sign in to the home server')
-  assert.deepEqual([...sent].sort(), ['xrncards', 'xrndocs'])
+  assert.deepEqual([...sent].sort(), ['xrndoc', 'xrnlrn', 'xrnwal'])
   assert.equal(asked().length, 4)
   await setUp(shell, server, 'tester', password)
   await until('the set-up panel gone again', async () => (await sidebar(shell)).panel === null)
@@ -804,14 +918,14 @@ async function unsaved(ok) {
   app = launch(debugPort, ['--page=today'], environment)
   shell = await shellTarget(debugPort)
   await hubDrawn() // signed in: nothing loads the pages again from here
-  await evaluate(await open('documents', '/xrndocs/'), 'window.unsaved = true')
-  await open('cards', '/xrncards/')
+  await evaluate(await open('documents', '/xrndoc/'), 'window.unsaved = true')
+  await open('cards', '/xrnlrn/')
   fs.writeFileSync(leaveFile, 'leave')
   sent.length = 0
   app.kill('SIGTERM')
   assert.notEqual(await Promise.race([app.exited, sleep(20_000).then(() => 'still running')]), 'still running')
   assert.equal(asked().length, 5, 'asked once')
-  assert.deepEqual([...sent].sort(), ['xrncards', 'xrndocs'])
+  assert.deepEqual([...sent].sort(), ['xrndoc', 'xrnlrn'])
   ok('left, the window closes, after what its pages sent as they closed has arrived')
   stop()
   demo.kill('SIGTERM')

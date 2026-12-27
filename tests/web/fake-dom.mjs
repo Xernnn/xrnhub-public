@@ -1,4 +1,4 @@
-// As much of a browser as web/search.js touches, so its tests run in Node alone (the repo has no node
+// As much of a browser as web/search.js and web/today.js touch, so its tests run in Node alone (the repo has no node
 // packages). Text stays text: there is no way to put markup in, as there must not be.
 
 class Node {
@@ -33,6 +33,7 @@ export class Element extends Node {
   listeners = {};
   value = "";
   scrolled = 0;
+  style = { setProperty(name, value) { this[name] = value; } }; // sizes and colours, never markup
 
   constructor(tag) {
     super();
@@ -99,6 +100,9 @@ export class Element extends Node {
     queueMicrotask(() => this.emit("close")); // as a browser does: later, not within close()
   }
 
+  /** By tag alone: "a". */
+  querySelectorAll(tag) { return this.all((el) => el.tagName === tag.toUpperCase()); }
+
   /** Everything inside, in order, that [test] holds for. */
   all(test) { return this.children.flatMap((kid) => [...(test(kid) ? [kid] : []), ...kid.all(test)]); }
   byClass(name) { return this.all((el) => el.classList.contains(name)); }
@@ -106,6 +110,7 @@ export class Element extends Node {
 
 export const opened = []; // addresses followed out of the page
 export const asked = []; // what was fetched
+export const pressed = new Set(); // selectors with :active that hold just now
 let answer = async () => ({});
 let changed = () => {};
 
@@ -124,7 +129,7 @@ globalThis.document = {
   createElement: (tag) => new Element(tag),
   createElementNS: (_, tag) => new Element(tag),
   createTextNode: (text) => new Text(text),
-  querySelector: () => null,
+  querySelector: (asked) => pressed.has(asked) || null,
   addEventListener() {},
 };
 document.body = new Element("body");

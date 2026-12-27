@@ -16,6 +16,7 @@ import com.xern.xrnhub.data.Battery
 import com.xern.xrnhub.data.Body
 import com.xern.xrnhub.data.BodyDay
 import com.xern.xrnhub.data.BodyNumbers
+import com.xern.xrnhub.data.CategoryMove
 import com.xern.xrnhub.data.ClientRow
 import com.xern.xrnhub.data.Cores
 import com.xern.xrnhub.data.DailyRecords
@@ -44,31 +45,41 @@ import com.xern.xrnhub.data.HistoryDoc
 import com.xern.xrnhub.data.HourSeries
 import com.xern.xrnhub.data.Hours
 import com.xern.xrnhub.data.Incident
+import com.xern.xrnhub.data.KindWorth
+import com.xern.xrnhub.data.LargeBill
 import com.xern.xrnhub.data.LogGroup
+import com.xern.xrnhub.data.LogRow
 import com.xern.xrnhub.data.LogStatsDoc
 import com.xern.xrnhub.data.LoginCounts
 import com.xern.xrnhub.data.LoginRow
-import com.xern.xrnhub.data.LogRow
 import com.xern.xrnhub.data.LogsDoc
 import com.xern.xrnhub.data.Memory
+import com.xern.xrnhub.data.MoneyPeriod
+import com.xern.xrnhub.data.MoneyReview
+import com.xern.xrnhub.data.MonthSpend
 import com.xern.xrnhub.data.Network
 import com.xern.xrnhub.data.NowDoc
+import com.xern.xrnhub.data.Owing
 import com.xern.xrnhub.data.PathRow
+import com.xern.xrnhub.data.PeriodBefore
+import com.xern.xrnhub.data.PersonOwing
 import com.xern.xrnhub.data.Point
 import com.xern.xrnhub.data.ProcessRow
 import com.xern.xrnhub.data.ReviewDoc
+import com.xern.xrnhub.data.Runway
 import com.xern.xrnhub.data.Screen
 import com.xern.xrnhub.data.ScreenApp
 import com.xern.xrnhub.data.ScreenDevice
 import com.xern.xrnhub.data.ScreenSite
 import com.xern.xrnhub.data.ScreenWeek
-import com.xern.xrnhub.data.Runway
 import com.xern.xrnhub.data.SecurityDoc
 import com.xern.xrnhub.data.ServiceRow
 import com.xern.xrnhub.data.ServiceSeries
 import com.xern.xrnhub.data.ServicesDoc
+import com.xern.xrnhub.data.Shop
 import com.xern.xrnhub.data.Speed
 import com.xern.xrnhub.data.Spread
+import com.xern.xrnhub.data.Subscriptions
 import com.xern.xrnhub.data.SystemInfo
 import com.xern.xrnhub.data.Tailnet
 import com.xern.xrnhub.data.Temps
@@ -78,6 +89,7 @@ import com.xern.xrnhub.data.TrafficDoc
 import com.xern.xrnhub.data.TrafficSeries
 import com.xern.xrnhub.data.Trend
 import com.xern.xrnhub.data.Wifi
+import com.xern.xrnhub.data.WorthChange
 import com.xern.xrnhub.data.YearDay
 import java.time.LocalDate
 import kotlinx.serialization.json.JsonPrimitive
@@ -268,6 +280,36 @@ internal object Fake {
     private const val MINUTE_MS = 60_000L
     private fun strip(seed: Int) = List(HABIT_DAYS) { i -> when ((i * 7 + seed * 3) % 9) { 0 -> 0; 1 -> 2; 2 -> null; else -> 1 } }
 
+    private fun moves(vararg rows: Pair<String, Long>) = rows.mapIndexed { i, (name, change) ->
+        CategoryMove(i + 1L, name, 20_000 + change, 20_000, change, 0.1, "#/filter/type=0/category=${i + 1}")
+    }
+
+    private fun period(kind: String, label: String, scale: Long, months: List<MonthSpend> = emptyList()) = MoneyPeriod(
+        kind, label, today.toString(), today.toString(), spentCents = 186_420 * scale, budgetSpentCents = 96_420 * scale, outsideCents = 90_000 * scale,
+        earnedCents = 420_000 * scale, budgetCents = 120_000 * scale, savingsRate = 0.56, previous = PeriodBefore("Before", spentCents = 201_310 * scale),
+        lastYear = if (kind == "month") PeriodBefore("A year ago", spentCents = 171_050) else null, days = if (kind == "month") 19 else 140,
+        noSpendDays = if (kind == "month") 6 else 41,
+        netWorth = WorthChange(daysAgo(30), today.toString(), 9_651_200, 9_802_640, 151_440, listOf(
+            KindWorth("accounts", 2_140_300, 2_202_900), KindWorth("people", 1_200, -2_350), KindWorth("shares", 1_480_000, 1_571_500),
+            KindWorth("crypto", 230_000, 211_000), KindWorth("super", 5_800_000, 5_819_590),
+        )),
+        categories = moves("Rent" to 0L, "Groceries" to 2_150L, "Eating out" to -1_830L, "Transport" to 420L),
+        up = moves("Groceries" to 2_150L, "Transport" to 420L), down = moves("Eating out" to -1_830L, "Fun" to -640L),
+        largest = listOf(LargeBill(1, "Rent", "Home", daysAgo(17), 90_000, "#/bill/1"), LargeBill(2, "Supermarket", "Groceries", daysAgo(3), 14_260, "#/bill/2")),
+        months = months, shops = if (kind == "month") emptyList() else listOf(Shop("Supermarket", 211_900, 52), Shop("Noodle bar", 48_200, 19)),
+    )
+
+    private val money = MoneyReview(
+        month = period("month", "November 2026", 1),
+        year = period("year", "2026", 11, List(12) { i ->
+            if (i > 10) MonthSpend("2026-12-01") else MonthSpend("2026-${"%02d".format(i + 1)}-01", spentCents = 180_000L + (i * 7_919) % 40_000,
+                budgetSpentCents = 90_000L + (i * 7_919) % 40_000, outsideCents = 90_000)
+        }),
+        financialYear = period("financialYear", "FY 2026–27", 5),
+        subscriptions = Subscriptions(3, 41_880, 3_490),
+        people = Owing(3_600, -2_350, listOf(PersonOwing(7, "Kim", 3_600, "#/accounts/7"), PersonOwing(8, "Sam", -2_350, "#/accounts/8"))),
+    )
+
     val review = ReviewDoc(
         day = today.toString(),
         year = List(370) { i -> YearDay(daysAgo(369L - i), if (i % 11 == 0) null else ((i * 37) % 100) / 100.0) },
@@ -300,7 +342,7 @@ internal object Fake {
             ),
             listOf(ScreenSite("video.example", 169 * MINUTE_MS), ScreenSite("docs.example", 159 * MINUTE_MS), ScreenSite("news.example", 76 * MINUTE_MS)),
         ),
-        trend = Trend(74, 69), loggedDays = 27, windowDays = 30,
+        trend = Trend(74, 69), loggedDays = 27, windowDays = 30, money = money,
     )
 
     val day = DayDoc(
@@ -315,7 +357,9 @@ internal object Fake {
         log = listOf(
             DayLog(nowMs - 4 * 3_600_000.0, "blocked", "Video app"), DayLog(nowMs - 3 * 3_600_000.0, "unlock", "Video app", JsonPrimitive(15)),
             DayLog(nowMs - 2 * 3_600_000.0, "spent", "Lunch", cents = 1450.0),
+            DayLog(nowMs - 3_600_000.0, "spent", "Groceries", cents = 3825.0),
         ),
+        spentCents = 5275.0,
         health = DayHealth(
             steps = 8631.0,
             sleep = DaySleep(363.0, 82.0, 196.0, 61.0, 0.0, 24.0, nowMs - 16 * 3_600_000L, nowMs - 10 * 3_600_000L),

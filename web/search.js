@@ -1,7 +1,7 @@
 // The Search page: one box over every app's data (docs/search.md). What's typed stays in the box and
 // this page's address. The focus stays in the box too: the arrows move a picked row, Enter opens it.
 
-import { SignedOut, api, clock, fill, getJson, h, svg } from "./dom.js";
+import { SignedOut, api, fill, getJson, h, svg } from "./dom.js";
 import { MAX_QUERY, linkFor, pieces, readHash, searchHash } from "./search-links.js";
 import { serviceLogo } from "./serverkit.js";
 
@@ -41,7 +41,7 @@ const lens = () => svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", cla
 /** One row: a link when there's something to open, dimmed when there isn't. [key] is its own, to find it
  * again when the page is drawn anew. */
 function row(open, key, label, ...inside) {
-  const link = linkFor(open, page.q);
+  const link = linkFor(open);
   const el = h(link ? "a" : "div", {
     class: link ? "find-row" : "find-row off", role: "option", "aria-selected": "false", "aria-label": label, tabindex: "-1",
     href: link?.href, target: link?.outside ? "_blank" : null, rel: link?.outside ? "noopener noreferrer" : null,
@@ -261,94 +261,6 @@ export function focusSearch() {
   page.box.select();
 }
 
-// ---- a bill, an account or a savings plan, over the page ------------------------------------------------------
-
-/** An amount to the cent. The wallet's own dollars are "$", as in the rows; another currency's say whose. */
-function exact(cents, currency, base, sign = "") {
-  const value = Math.abs(cents) / 100;
-  const shown = sign || (cents < 0 ? "−" : "");
-  try {
-    const digits = Number.isInteger(value) && ["VND", "JPY", "KRW"].includes(currency) ? 0 : 2;
-    return shown + new Intl.NumberFormat(undefined, {
-      style: "currency", currency, currencyDisplay: currency === base ? "narrowSymbol" : "symbol",
-      minimumFractionDigits: digits, maximumFractionDigits: digits,
-    }).format(value);
-  } catch {
-    return `${shown}${currency} ${value.toFixed(2)}`;
-  }
-}
-
-const SIGNS = { expense: "−", income: "+" };
-
-const SHEETS = {
-  async bill(id) {
-    const { currency, transactions: [t] } = await getJson(`api/v1/money/transactions?id=${encodeURIComponent(id)}`);
-    const at = t?.at && new Date(t.at);
-    return t && {
-      title: t.note || t.category || "Transfer", amount: exact(t.amountCents, t.currency, currency, SIGNS[t.type]),
-      facts: [
-        ["Date", at && `${at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" })} ${clock(at)}`],
-        ["Category", [t.parentCategory, t.category].filter(Boolean).join(" · ")],
-        ["Account", [t.account, t.toAccount].filter(Boolean).join(" → ")],
-        ["Tags", t.tags.join(", ")],
-      ],
-    };
-  },
-  async account(id) {
-    const { currency, accounts } = await getJson("api/v1/money");
-    const a = accounts.find((x) => String(x.id) === id);
-    return a && {
-      title: a.name, amount: exact(a.balanceCents, a.currency, currency),
-      facts: [["Kind", a.kind === "credit" ? "Credit" : "Savings"], ["Note", a.note]],
-    };
-  },
-  async plan(id) {
-    const { currency, savings } = await getJson("api/v1/money");
-    const p = savings.find((x) => String(x.id) === id);
-    return p && {
-      title: p.name, amount: exact(p.savedCents, p.currency, currency),
-      facts: [["Target", exact(p.targetCents, p.currency, currency)], ["Account", p.account], ["Note", p.note]],
-    };
-  },
-};
-
-function openSheet({ kind, id }) {
-  const body = h("div", { class: "sheet-body" });
-  const title = h("h2");
-  const dialog = h("dialog", {
-    class: "sheet find-sheet",
-    onclose: () => {
-      dialog.remove();
-      if (page?.sheet !== dialog) return;
-      page.sheet = null;
-      // Closed here rather than by going back: the address goes back to the search alone.
-      if (readHash(location.hash).sheet) history.replaceState(null, "", searchHash(page.q));
-      page.box.focus();
-    },
-    onclick: (e) => {
-      if (e.target === dialog) dialog.close();
-    },
-  },
-  h("div", { class: "sheet-frame" },
-    h("div", { class: "sheet-head" }, tile("xrnwal"), title,
-      h("button", { type: "button", class: "round", "aria-label": "Close", onclick: () => dialog.close() }, "×")),
-    body));
-  document.body.append(dialog);
-  page.sheet = dialog;
-  dialog.showModal();
-  SHEETS[kind](id).then((found) => {
-    title.textContent = found ? found.title : "";
-    fill(body, found
-      ? [h("div", { class: "find-amount" }, found.amount),
-        h("div", null, found.facts.filter(([, value]) => value)
-          .map(([name, value]) => h("div", { class: "find-fact" }, h("span", null, name), h("b", null, value))))]
-      : h("p", { class: "find-none" }, "No results"));
-  }).catch((e) => {
-    if (e instanceof SignedOut) dialog.close();
-    else fill(body, h("p", { class: "find-none" }, "Offline"));
-  });
-}
-
 // ---- the page ----------------------------------------------------------------------------------------------
 
 function build(view) {
@@ -358,7 +270,7 @@ function build(view) {
     "aria-autocomplete": "list", maxlength: String(MAX_QUERY), autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false",
     enterkeyhint: "search", oninput: typed, onkeydown: key,
   });
-  page = { view, box, list, q: "", rows: [], groups: [], at: -1, moved: false, hub: null, mail: null, sheet: null, waiting: 0, asking: null, askedMail: null, openFirst: false };
+  page = { view, box, list, q: "", rows: [], groups: [], at: -1, moved: false, hub: null, mail: null, waiting: 0, asking: null, askedMail: null, openFirst: false };
   fill(view, h("div", { class: "find" }, h("label", { class: "find-field" }, lens(), box), list));
 }
 
@@ -368,17 +280,15 @@ export async function showSearch(view) {
     if (page) stopSearch();
     build(view);
   }
-  const { q, sheet } = readHash(location.hash);
-  page.sheet?.close();
+  const { q } = readHash(location.hash);
   if (q !== page.q) {
     stop(page);
     page.q = page.box.value = q;
     if (q.trim()) ask(page);
     else clear();
   }
-  if (sheet) openSheet(sheet);
   // Not on a touch screen, where it would bring the keyboard up over what was found.
-  else if (!q || matchMedia("(hover: hover)").matches) page.box.focus();
+  if (!q || matchMedia("(hover: hover)").matches) page.box.focus();
 }
 
 /** Another page is showing, or the sign-in: nothing here answers any more. */
@@ -387,5 +297,4 @@ export function stopSearch() {
   const mine = page;
   page = null;
   stop(mine);
-  mine.sheet?.remove();
 }

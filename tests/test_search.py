@@ -238,6 +238,29 @@ class Readers(Home):
         plan = self.only("braces", "money")[0]
         self.assertEqual((plan["kind"], plan["figure"], plan["open"]), ("plan", "$3,000.00", {"app": "xrnwal", "verb": "plan", "id": "4"}))
 
+    def test_an_archived_ledgers_bills_and_repeating_bills_are_not_found(self):
+        # xrnwal's copy version 5. The launcher's search asks here too, so neither shows it either.
+        bill = {"type": 0, "categoryId": 1, "accountId": 1, "currency": "AUD", "rate": 1.0}
+        make_wallet(self.home, {
+            "version": 5, "settings": json.dumps({"baseCurrency": "AUD"}),
+            "ledgers": [{"id": 1, "name": "Main", "archived": False}, {"id": 2, "name": "2019", "archived": True}],
+            "accounts": [{"id": 1, "name": "Dental fund", "currency": "AUD", "openingCents": 0}],
+            "categories": [{"id": 1, "name": "Health", "type": 0}],
+            "bills": [
+                {**bill, "id": 1, "ledgerId": 1, "amountCents": 12450, "note": "Dental clean", "atMillis": ms(2026, 12, 2, 12)},
+                {**bill, "id": 2, "ledgerId": 2, "amountCents": 9900, "note": "Dental check", "atMillis": ms(2019, 6, 2, 12)},
+                {**bill, "id": 3, "ledgerId": 2, "amountCents": 3000, "note": "Dental guard", "atMillis": ms(2019, 7, 2, 12),
+                 "recurringId": 7},
+            ],
+            "recurring": [
+                {**bill, "id": 7, "ledgerId": 2, "amountCents": 3000, "note": "Dental guard", "repeatKind": "MONTHLY"},
+                {**bill, "id": 8, "ledgerId": 1, "amountCents": 2000, "note": "Dental plan", "repeatKind": "MONTHLY"},
+            ],
+        })
+        self.assertEqual([r["id"] for r in self.only("dental", "money")], ["bill/1", "account/1", "repeat/8"])
+        # Its bills still moved money: the account's balance has them.
+        self.assertEqual(self.only("dental fund", "money")[0]["figure"], "−$253.50")  # 124.50 + 99.00 + 30.00
+
     def test_one_transaction_by_its_id(self):
         make_wallet(self.home, {"settings": "{}", "bills": [
             {"id": i, "type": 0, "amountCents": 100 * i, "currency": "AUD", "rate": 1.0, "atMillis": ms(2020 + i, 1, 2, 12)} for i in (1, 2)]})
@@ -508,7 +531,7 @@ class Asking(Home):
 class Speed(unittest.TestCase):
     def test_50000_results_are_searched_fast_enough_for_the_phone(self):
         """The home server's bound is 150 ms; a laptop is some 4 to 8 times faster than that phone. Best of a
-        few, so a busy machine isn't taken for a slow search."""
+        few, and in the processor's time, so a busy machine isn't taken for a slow search."""
         rng = random.Random(1)
         bits = "an bo ca da en fi go ha in ju ka lo mi no or pa qui ro sa te un vi wo xa yo ze".split()
         vocabulary = ["".join(rng.choice(bits) for _ in range(rng.randint(1, 4))) for _ in range(8000)]
@@ -528,10 +551,10 @@ class Speed(unittest.TestCase):
         self.assertLess(slowest, 0.12)
 
     def once(self, sets, q):
-        started = time.perf_counter()
+        started = time.thread_time()
         groups = find.search(sets, find.parse(q, NOW.date()), NOW)
         find.top(groups, NOW)
-        return time.perf_counter() - started
+        return time.thread_time() - started
 
 
 class OverHttp(unittest.TestCase):

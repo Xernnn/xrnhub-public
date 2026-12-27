@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from statistics import mean
 
-from . import health
+from . import health, moneyreview
 from .daybook import (
     EXPENSE, INCOME, accounting_month, base_currency, habit_day, habit_done, habit_state, habit_streak, in_budget,
     carried, is_daily, ms_of, streak_skip, overall_budget, round_half_up, setting, wallet_bills, wallet_settings,
@@ -305,7 +305,8 @@ def money(wallet, now):
     """Spending a month against the budget, over the last MONEY_MONTHS accounting months, as xrnwal
     counts it (see daybook.money_view): what counted against the budget, what was left out of it (rent
     and the like), and what came in; and this month's counted spending by category, a sub-category
-    under its parent as the wallet's category budgets count it. The budget is today's: the wallet
+    under its parent as the wallet's category budgets count it. Only your own part of a bill counts,
+    a split bill by its parts (daybook.wallet_bills). The budget is today's: the wallet
     keeps no history of it. With rollover on, this month's budget has what earlier months carried
     (daybook.carried). None without a wallet."""
     bills = wallet_bills(wallet)
@@ -326,7 +327,7 @@ def money(wallet, now):
 
     this_month = Counter()
     first, last = months[0][0], months[-1][1]
-    for b, day, cents in bills:
+    for b, day, cents, parts in bills:
         if not first <= day <= last or (day > today and not future):
             continue
         i = next(i for i, (f, l) in enumerate(months) if f <= day <= l)
@@ -335,7 +336,8 @@ def money(wallet, now):
         elif b.get("type") == EXPENSE and in_budget(b):
             totals[i]["spentCents"] += cents
             if i == len(months) - 1:
-                this_month[top_name(b.get("categoryId"))] += cents
+                for cid, part in parts:
+                    this_month[top_name(cid)] += part
         elif b.get("type") == EXPENSE:
             totals[i]["outsideCents"] += cents
     ranked = this_month.most_common()
@@ -357,6 +359,138 @@ def money(wallet, now):
     }
 
 
+def _usage_hours(src):
+    """Per-device day hours and day figures from hours.json, merged onto usage.json's days shape.
+    Hours live beside usage so an older server that rewrote usage.json without them keeps them."""
+    usage = src.rule_usage()
+    days = usage.get("days") if isinstance(usage, dict) else None
+    out = {}
+    if isinstance(days, dict):
+        for device, by_day in days.items():
+            if isinstance(device, str) and isinstance(by_day, dict):
+                out[device] = {k: dict(v) if isinstance(v, dict) else {} for k, v in by_day.items()}
+    more = src.cached_json(src.path("xrnrule", "hours.json"))
+    for device, by_day in ((more or {}).get("days") or {}).items() if isinstance(more, dict) else []:
+        if not isinstance(device, str) or not isinstance(by_day, dict):
+            continue
+        for key, use in by_day.items():
+            if not isinstance(key, str) or not isinstance(use, dict):
+                continue
+            slot = out.setdefault(device, {}).setdefault(key, {})
+            if isinstance(use.get("hours"), dict) and "hours" not in slot:
+                slot["hours"] = use["hours"]
+            if isinstance(use.get("day"), dict) and "day" not in slot:
+                slot["day"] = use["day"]
+    return out
+
+
+def _hour_span_ms(day, hour):
+    """Local start and end ms of [hour] (0..23) on calendar [day]."""
+    start = datetime(day.year, day.month, day.day, int(hour))
+    return int(start.timestamp() * 1000), int((start + timedelta(hours=1)).timestamp() * 1000)
+
+
+def late_use(src, db, today):
+    """#34: screen time in hours that overlap each night's sleep, beside that sleep. Oldest first
+    over the habit strip's days. None without both a sleep window and some overlapping screen time."""
+    if db is None:
+        return None
+    first = today - timedelta(days=HABIT_DAYS - 1)
+    found = health.days(db, first.isoformat(), today.isoformat())
+    if not found:
+        return None
+    by_device = _usage_hours(src)
+    if not by_device:
+        return None
+    days = []
+    for back in range(HABIT_DAYS - 1, -1, -1):
+        day = today - timedelta(days=back)
+        key = day.isoformat()
+        sleep = (found.get(key) or {}).get("sleep")
+        if not isinstance(sleep, dict):
+            continue
+        start, end = sleep.get("start"), sleep.get("end")
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or end <= start:
+            continue
+        late_ms = 0
+        # Hours on this calendar day and the one before (a night crosses midnight).
+        for when in (day - timedelta(days=1), day):
+            name = when.isoformat()
+            for by_day in by_device.values():
+                use = by_day.get(name) if isinstance(by_day, dict) else None
+                hours = use.get("hours") if isinstance(use, dict) else None
+                if not isinstance(hours, dict):
+                    continue
+                for hour, ms in hours.items():
+                    if not (isinstance(hour, str) and hour.isdigit() and isinstance(ms, int)
+                            and not isinstance(ms, bool) and ms > 0):
+                        continue
+                    lo, hi = _hour_span_ms(when, int(hour))
+                    if hi > start and lo < end:
+                        late_ms += ms
+        if late_ms <= 0 and not sleep.get("minutes"):
+            continue
+        days.append({
+            "date": key,
+            "sleepMin": sleep.get("minutes"),
+            "lateMs": late_ms,
+            "sleepStart": int(start),
+            "sleepEnd": int(end),
+        })
+    if not days or not any(d["lateMs"] > 0 for d in days):
+        return None
+    return {"first": days[0]["date"], "days": days}
+
+
+def weekly(src, rows, today):
+    """#44: the last finished week — screen time beside habits done, with tries / bought / unlocks
+    from the devices' event log. Figures only. None when nothing of the week was logged."""
+    week_last = today - timedelta(days=1)
+    week_first = week_last - timedelta(days=WEEK - 1)
+    chunk = [r for r in rows if week_first <= r["day"] <= week_last]
+    scores = [sum(r["habits"].values()) / len(r["habits"]) for r in chunk if len(r["habits"]) >= 2]
+    habits_pct = round(mean(scores) * 100) if scores else None
+    usage = src.rule_usage()
+    screen_ms = 0
+    days = usage.get("days") if isinstance(usage, dict) else None
+    if isinstance(days, dict):
+        for by_day in days.values():
+            if not isinstance(by_day, dict):
+                continue
+            for key, use in by_day.items():
+                day = parse_day(key) if isinstance(key, str) else None
+                if day is None or not week_first <= day <= week_last or not isinstance(use, dict):
+                    continue
+                apps = use.get("apps")
+                if isinstance(apps, dict):
+                    screen_ms += sum(ms for ms in apps.values()
+                                     if isinstance(ms, int) and not isinstance(ms, bool) and ms > 0)
+    lo = ms_of(datetime(week_first.year, week_first.month, week_first.day))
+    hi = ms_of(datetime(week_last.year, week_last.month, week_last.day) + timedelta(days=1))
+    tries = bought = unlocks = 0
+    for e in src.rule_events(lo):
+        if e["at"] >= hi:
+            continue
+        t = e.get("t")
+        if t == "blocked":
+            tries += 1
+        elif t == "bought":
+            bought += 1
+        elif t == "unlock":
+            unlocks += 1
+    if habits_pct is None and screen_ms <= 0 and tries == 0 and bought == 0 and unlocks == 0:
+        return None
+    return {
+        "first": week_first.isoformat(),
+        "last": week_last.isoformat(),
+        "screenMs": screen_ms,
+        "habitsPct": habits_pct,
+        "tries": tries,
+        "bought": bought,
+        "unlocks": unlocks,
+    }
+
+
 def build(src, now, rows, db=None):
     """The page. [db] is the hub's own database, for the health card."""
     habits, entries, start_hour = src.habits()
@@ -372,7 +506,10 @@ def build(src, now, rows, db=None):
         "trend": recent_trend(rows),
         "habitWeeks": weekly_habits(rows),
         "money": money(src.wallet(), now),
+        "moneyReview": moneyreview.build(src.wallet(), now),
         "screen": screen(src.rule_usage(), today),
+        "lateUse": late_use(src, db, today),
+        "weekly": weekly(src, rows, today),
         "loggedDays": len(logged),
         "windowDays": HABIT_DAYS,
     }

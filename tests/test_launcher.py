@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import support
 from xrnmail_schema import VERSIONS
@@ -175,7 +175,7 @@ class MailTests(Base):
             self.assertEqual(self.find(q)[1], titles, q)
 
     def test_dates_and_amounts(self):
-        day = datetime.now() - timedelta(days=40)
+        day = datetime.now(timezone.utc) - timedelta(days=40)  # the helper's clock: it runs on UTC
         self.mail.add("Lunch", days=40)
         self.mail.add("Report 2019", days=1)
         self.mail.add("Receipt", "total 12.50", days=2)

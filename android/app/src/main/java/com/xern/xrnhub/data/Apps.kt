@@ -40,6 +40,8 @@ data class HubApp(
     /** The service it talks to on the home server: its own, or the hub, which keeps xrnfit's data. */
     val server: String? = null,
     @SerialName("package") val packageName: String? = null,
+    /** Its application id before a rename, while the phone may have that one beside the new one. */
+    val oldPackage: String? = null,
     val web: String? = null,
     /** Every repo; where it's in more than one, each says the place it's for. A hub from before them sends none. */
     val repos: List<Repo> = emptyList(),
@@ -144,6 +146,17 @@ fun newerRelease(app: HubApp, installed: Installed?): Release? {
     val newer = if (code != null && installed.code > 0) code > installed.code else compareVersions(release.version, installed.name) > 0
     return release.takeIf { newer }
 }
+
+/** The packages to look up for [apps]: each one's own, and the one it had before a rename. */
+fun packagesOf(apps: List<HubApp>): List<String> = apps.flatMap { listOfNotNull(it.packageName, it.oldPackage) }
+
+/**
+ * What this phone has of [app]: its own package, or the one it had before a rename while only that
+ * is installed. xrndoc and xrnlrn install as new apps, and the old xrndocs and xrncards stay until
+ * the new ones have synced.
+ */
+fun installedOf(app: HubApp, installed: Map<String, Installed>): Installed? =
+    app.packageName?.let { installed[it] } ?: app.oldPackage?.let { installed[it] }
 
 fun installedWords(installed: Installed?): String = when {
     installed == null -> "Not installed"

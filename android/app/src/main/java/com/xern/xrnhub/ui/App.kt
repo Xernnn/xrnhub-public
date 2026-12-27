@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,7 @@ import com.xern.xrnhub.R
 import com.xern.xrnhub.data.AppModel
 import com.xern.xrnhub.data.FIT
 import com.xern.xrnhub.data.OemAutostart
+import com.xern.xrnhub.data.Place
 import com.xern.xrnhub.data.backgroundIssues
 import com.xern.xrnhub.data.Watch
 import kotlinx.coroutines.delay
@@ -67,15 +70,27 @@ private const val POLL_MS = 3000L
 private const val SERVER = "server"
 private const val REVIEW = "review"
 private const val APPS = "apps"
-private const val SEARCH = "search"
 private const val OVERVIEW = "overview"
-private const val SETTINGS = "settings"
+private const val SETTINGS = Place.SETTINGS
 
 private val SECTIONS = listOf(
     OVERVIEW to "Overview", "services" to "Services", "traffic" to "Traffic",
     "data" to "Data", "security" to "Security", "logs" to "Logs",
 )
 private val LIVE_SECTIONS = setOf(OVERVIEW, "services", "traffic")
+
+/** The bottom bar's. */
+private val TABS = listOf(
+    Triple(SERVER, "Server", R.drawable.ic_tab_server),
+    Triple(REVIEW, "Review", R.drawable.ic_tab_review),
+    Triple(APPS, "Apps", R.drawable.ic_tab_apps),
+)
+
+/** A tab kept by another version and not in this one comes back as Server: Search was a tab until 1.8.1. */
+internal val TabSaver = Saver<String, String>(
+    save = { it },
+    restore = { kept -> kept.takeIf { it == SETTINGS || TABS.any { (id) -> id == it } } ?: SERVER },
+)
 
 /** Where to go inside the Server tab: a section, and one service within Services. */
 typealias Go = (section: String, service: String?) -> Unit
@@ -107,7 +122,7 @@ private fun AskToNotify() {
 @Composable
 private fun Shell() {
     AskToNotify()
-    var tab by rememberSaveable { mutableStateOf(SERVER) }
+    var tab by rememberSaveable(stateSaver = TabSaver) { mutableStateOf(SERVER) }
     var section by rememberSaveable { mutableStateOf(OVERVIEW) }
     var service by rememberSaveable { mutableStateOf<String?>(null) }
     val saved = rememberSaveableStateHolder()
@@ -115,9 +130,12 @@ private fun Shell() {
         section = nextSection
         service = nextService
     }
+    val model = LocalModel.current
+    val searching = model.searching
 
-    BackHandler(tab != SERVER || section != OVERVIEW || service != null) {
+    BackHandler(searching != null || tab != SERVER || section != OVERVIEW || service != null) {
         when {
+            model.searching != null -> model.closeSearch()
             tab == SETTINGS -> tab = SERVER
             tab != SERVER -> tab = SERVER
             service != null -> service = null
@@ -125,10 +143,21 @@ private fun Shell() {
         }
     }
 
-    val live = tab == SERVER && (section in LIVE_SECTIONS)
+    LaunchedEffect(model.going) {
+        val place = model.going ?: return@LaunchedEffect
+        model.closeSearch()
+        if (place.section == SETTINGS) {
+            tab = SETTINGS
+        } else {
+            tab = SERVER
+            go(place.section, place.service)
+        }
+        model.arrived()
+    }
+
+    val live = searching == null && tab == SERVER && (section in LIVE_SECTIONS)
     LivePolling(live, feed = section == "traffic" && service == null)
-    val model = LocalModel.current
-    // A new keyboard to install, and its words, each time the app comes to the front.
+    // A new keyboard or piano to install, and what they keep, each time the app comes to the front.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         model.lookAtKeyboard()
         model.lookAtServiceNames()
@@ -139,8 +168,9 @@ private fun Shell() {
     // What stops the server checks running with the app closed, as a dot on the menu.
     val issues = remember(resumes) { backgroundIssues(OemAutostart.enabled(context), OemAutostart.batteryExempt(context)) }
 
-    Column(Modifier.fillMaxSize()) {
-        TopBar(model::signOut, attention = issues.isNotEmpty()) { tab = SETTINGS }
+    // Under Search the page stays, unseen, so closing it is exactly where this was.
+    Column(Modifier.fillMaxSize().seen(searching == null)) {
+        TopBar(model::signOut, attention = issues.isNotEmpty(), openSearch = model::openSearch) { tab = SETTINGS }
         if (tab == SERVER) SectionTabs(section) { go(it, null) }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val where = if (tab == SERVER) "$section/${service.orEmpty()}" else tab
@@ -149,7 +179,6 @@ private fun Shell() {
                     tab == SETTINGS -> SettingsPage()
                     tab == REVIEW -> ReviewPage()
                     tab == APPS -> AppsPage()
-                    tab == SEARCH -> SearchPage()
                     LocalModel.current.ownerOnly -> Waiting(LocalModel.current.refusedWords)
                     section == "services" && service == FIT -> FitDetail(go)
                     section == "services" && service != null -> ServiceDetail(service!!, go)
@@ -162,8 +191,15 @@ private fun Shell() {
                 }
             }
         }
-        BottomBar(tab, appsBadge = model.keyboardOffer != null) { tab = it }
+        BottomBar(tab, appsBadge = model.keyboardOffer != null || model.pianoOffer != null) { tab = it }
     }
+    if (searching != null) SearchPage(searching, model::closeSearch)
+}
+
+/** Unseen, it's measured and never placed: it keeps its state and its scroll, and can't be drawn, tapped or read out. */
+private fun Modifier.seen(on: Boolean): Modifier = layout { measurable, constraints ->
+    val page = measurable.measure(constraints)
+    layout(page.width, page.height) { if (on) page.place(0, 0) }
 }
 
 /** Reads the phone every few seconds, only while someone's looking at a live page. */
@@ -184,7 +220,7 @@ private fun LivePolling(on: Boolean, feed: Boolean) {
 }
 
 @Composable
-internal fun TopBar(signOut: () -> Unit, attention: Boolean = false, openSettings: () -> Unit = {}) {
+internal fun TopBar(signOut: () -> Unit, attention: Boolean = false, openSearch: () -> Unit = {}, openSettings: () -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
     Row(
@@ -194,6 +230,7 @@ internal fun TopBar(signOut: () -> Unit, attention: Boolean = false, openSetting
         // The family's rule: the app's tile stands for its name, which stays for TalkBack.
         Image(painterResource(R.drawable.logo_xrnhub), "xrnhub", Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)))
         Spacer(Modifier.weight(1f))
+        IconButton(openSearch) { Icon(painterResource(R.drawable.ic_search), "Search", tint = colors.muted) }
         Box {
             IconButton({
                 sure = false
@@ -247,32 +284,25 @@ private fun SectionTabs(current: String, pick: (String) -> Unit) {
     }
 }
 
+/** The tabs, as icons without words: a tab's name is its icon's, for a screen reader. */
 @Composable
 private fun BottomBar(tab: String, appsBadge: Boolean, pick: (String) -> Unit) {
     NavigationBar(containerColor = colors.surface) {
-        listOf(
-            Triple(SERVER, "Server", R.drawable.ic_tab_server),
-            Triple(REVIEW, "Review", R.drawable.ic_tab_review),
-            Triple(APPS, "Apps", R.drawable.ic_tab_apps),
-            Triple(SEARCH, "Search", R.drawable.ic_tab_search),
-        ).forEach { (id, label, icon) ->
+        TABS.forEach { (id, label, icon) ->
             NavigationBarItem(
                 selected = tab == id,
                 onClick = { pick(id) },
                 icon = {
-                    // A dot on Apps while a keyboard update waits there: no notification.
+                    // A dot on Apps while a keyboard or piano update waits there: no notification.
                     if (id == APPS && appsBadge) {
-                        BadgedBox(badge = { Badge(containerColor = colors.warn) }) { Icon(painterResource(icon), null) }
+                        BadgedBox(badge = { Badge(containerColor = colors.warn) }) { Icon(painterResource(icon), label) }
                     } else {
-                        Icon(painterResource(icon), null)
+                        Icon(painterResource(icon), label)
                     }
                 },
-                label = { Text(label, style = Type.label) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = colors.text,
-                    selectedTextColor = colors.text,
                     unselectedIconColor = colors.muted,
-                    unselectedTextColor = colors.muted,
                     indicatorColor = colors.surface2,
                 ),
             )

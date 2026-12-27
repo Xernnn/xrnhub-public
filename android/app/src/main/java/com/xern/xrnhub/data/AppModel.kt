@@ -5,11 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xern.xrnhub.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
@@ -44,6 +46,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * Search, over the page it was opened on; null while it's closed. Held here, so a turn to dark while a
+     * result is open in its app leaves it as it was, and never in the app's saved state, which Android writes down.
+     */
+    var searching by mutableStateOf<Searching?>(null)
+        private set
+
     /** xrnkey's release the hub holds, when it's newer than the keyboard on this phone as last read. */
     var keyboardUpdate by mutableStateOf<KeyboardRelease?>(null)
         private set
@@ -53,6 +62,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     var wordsSync by mutableStateOf(KeyboardWords(app).status())
         private set
+    /** The same for xrnpi, the piano, and its recordings' sync. */
+    var pianoUpdate by mutableStateOf<KeyboardRelease?>(null)
+        private set
+    val pianoOffer: KeyboardRelease? get() = stillOffered(pianoUpdate, PianoUpdater.putIn)
+    var takesSync by mutableStateOf(PianoTakes(app).status())
+        private set
+    private var pianoRelease: KeyboardRelease? = null
     private var keyboardRelease: KeyboardRelease? = null
     private var keyboardLookedAt = 0L
     private var namesAsked = false
@@ -69,6 +85,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     init {
         if (session != null) Watch.start(app)
         renewIfOld()
+        // The piano may have been too old to give its recordings until this very update: don't wait for the next opening.
+        viewModelScope.launch {
+            snapshotFlow { PianoUpdater.putIn }.filterNotNull().collect { hub?.let { takesSync = PianoTakes(app).syncIfDue(it, 0) } }
+        }
     }
 
     private fun renewIfOld() {
@@ -175,9 +195,32 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         refusedWords = "Owner only"
         keyboardUpdate = null
         keyboardRelease = null
+        pianoUpdate = null
+        pianoRelease = null
         keyboardLookedAt = 0L
         namesAsked = false
         pages.clear()
+        closeSearch()
+    }
+
+    /** Where a tapped alert asked to go, until the app is there: signed out, that is after signing in. */
+    var going by mutableStateOf<Place?>(null)
+        private set
+
+    fun goTo(place: Place) {
+        going = place
+    }
+
+    fun arrived() {
+        going = null
+    }
+
+    fun openSearch() {
+        searching = Searching()
+    }
+
+    fun closeSearch() {
+        searching = null
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -199,8 +242,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * The hub's answer for the Search tab. Unlike a page's it isn't put in [pages]: what was searched for,
-     * and what was found, go when the tab does.
+     * The hub's answer for Search. Unlike a page's it isn't put in [pages]: what was searched for, and
+     * what was found, go when it closes.
      */
     suspend fun search(typed: String, source: String? = null, limit: Int? = null): SearchAnswer =
         ask(searchPath(typed, source, limit), SearchAnswer.serializer())
@@ -255,7 +298,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /**
      * The app came to the front: whether the hub has a newer keyboard (asked at most every
      * [KEYBOARD_LOOK_MS]; what's installed is read every time, so an update just made shows at once),
-     * and the keyboard's words if they're due a sync.
+     * and the keyboard's words if they're due a sync. The piano's update and recordings, the same.
      */
     fun lookAtKeyboard() {
         val app = getApplication<Application>()
@@ -267,11 +310,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             if (look) {
                 runCatching { withContext(Dispatchers.IO) { KeyboardUpdater.latest(asking) } }
                     .onSuccess { keyboardRelease = it }
+                runCatching { withContext(Dispatchers.IO) { PianoUpdater.latest(asking) } }
+                    .onSuccess { pianoRelease = it }
             }
             val installed = withContext(Dispatchers.IO) { KeyboardUpdater.installedCode(app) }
             keyboardUpdate = keyboardUpdate(keyboardRelease, installed)
             if (keyboardUpdate == null && KeyboardUpdater.state !is Install.Waiting) KeyboardUpdater.state = Install.Idle
+            pianoUpdate = keyboardUpdate(pianoRelease, withContext(Dispatchers.IO) { PianoUpdater.installedCode(app) })
+            if (pianoUpdate == null && PianoUpdater.state !is Install.Waiting) PianoUpdater.state = Install.Idle
             wordsSync = KeyboardWords(app).syncIfDue(asking, WORDS_EVERY_MS)
+            takesSync = PianoTakes(app).syncIfDue(asking, WORDS_EVERY_MS)
         }
     }
 
@@ -287,6 +335,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val asking = hub ?: return
         if (tapDoes(KeyboardUpdater.state, KeyboardUpdater.question != null) == Tap.NOTHING) return
         viewModelScope.launch { KeyboardUpdater.install(getApplication(), asking, release) }
+    }
+
+    fun installPiano() {
+        val release = pianoOffer ?: return
+        val asking = hub ?: return
+        if (tapDoes(PianoUpdater.state, PianoUpdater.question != null) == Tap.NOTHING) return
+        viewModelScope.launch { PianoUpdater.install(getApplication(), asking, release) }
     }
 
     /** What to show once it's done. */

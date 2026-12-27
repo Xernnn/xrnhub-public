@@ -177,6 +177,7 @@ fun problemWords(i: Incident): String = when (i.kind) {
     "supervisor" -> if (i.detail.isNotEmpty()) "More than one runsvdir" else "No runsvdir: stopped services stay stopped"
     "unsupervised" -> "${serviceName(i.target)} is running unsupervised"
     "funnel" -> "${serviceName(i.target)} off the internet"
+    "laptop" -> i.title.ifEmpty { "Backup problem" }
     else -> i.kind
 }
 
@@ -195,6 +196,7 @@ fun alertWords(i: Incident): String = when (i.kind) {
     "supervisor" -> if (i.detail.isNotEmpty()) "Server: more than one runsvdir" else "Server: nothing restarts its services"
     "unsupervised" -> "${serviceName(i.target)} is running unsupervised"
     "funnel" -> "${serviceName(i.target)} is off the internet"
+    "laptop" -> problemWords(i)
     else -> i.kind
 }
 
@@ -209,6 +211,7 @@ fun clearedWords(kind: String, target: String): String = when (kind) {
     "supervisor" -> "Server services are supervised again"
     "unsupervised" -> "${serviceName(target)} is supervised again"
     "funnel" -> "${serviceName(target)} is back on the internet"
+    "laptop" -> if (target == "quiet") "Laptop is back" else "Backup problem is over"
     else -> "$kind is over"
 }
 

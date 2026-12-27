@@ -8,7 +8,8 @@ a desktop launcher does (type, arrow, Enter), and every result opens in the app 
 
 Decided with the owner on 10 Dec 2026: the box is in three places: (1) the laptop launcher, (2) a
 Search page in xrnhub's web UI and its laptop window, (3) a Search tab in the xrnhub phone app that
-opens results in the right phone app.
+opens results in the right phone app. Since 1.8.1 (20 Dec 2026) the phone's is a button in the top bar
+instead of a tab.
 
 ## Answers (10 Dec 2026)
 
@@ -40,7 +41,7 @@ opens results in the right phone app.
    this laptop's mail.
 3. The laptop search panel: server sources plus this laptop's mail. Enter opens the
    right app.
-4. A Search tab in the xrnhub phone app: server sources plus the phone's own mail (xrnmail-android)
+4. Search in the xrnhub phone app: server sources plus the phone's own mail (xrnmail-android)
    and notes (xrnnote), read on the phone through each app's search provider.
 5. Every result opens the owning app at that thing, on each surface (table under "Opening a
    result"), with the deep links each app needs added.
@@ -89,6 +90,9 @@ opens results in the right phone app.
   to xrnimg's own search grammar (`photolib/search.py`): the hub adds a jump row instead of copying
   the grammar.
 - **Tabs** include every device's, each labelled with its device's name, as xrnmark shows them.
+- **Money** leaves out an archived ledger's bills and repeating bills (xrnwal's copy version 5), as the
+  wallet's own Search does until that ledger is picked. Accounts show their balances, which still
+  count them.
 
 ## Finding and ranking
 
@@ -150,8 +154,10 @@ pattern, or an address that isn't http(s), leaves the row unopenable (dimmed), n
 | xrncal event / day | `xrncal://event/<uid>?at=…` (new) opens xrncal at the event | the same link | xrncal-android: the day (`content://com.android.calendar/time/<ms>`, exists) plus extra `uid` (new): the event opens if found |
 | bookmark, tab | the address in the usual browser (Zen) | the address | the address (`ACTION_VIEW`, Quetta) |
 | xrnimg album / place / day / search | xrnhub window: `/xrnimg/#album/<id>` or `#search/<q>` (both exist) | same page paths | xrnimg: `xrnimg://album/<id>`, `xrnimg://place/<id>`, `xrnimg://day/<yyyy-mm-dd>`, `xrnimg://search?q=` (new) |
-| xrnwal bill, account, plan | xrnhub window, Search page: the bill's sheet (amount, date, category, account, note, tags; read-only). xrnwal has no laptop page | the same sheet | xrnwal: `xrnwal://bill/<id>`, `xrnwal://account/<id>`, `xrnwal://plan/<id>` (new) |
+| xrnwal bill, account, plan | xrnhub window, Wallet page (xrnwal's laptop page, since 0.2.0): `/xrnwal/#/bill/<id>` (the bill open over Home), `#/accounts/<id>`, `#/savings/<id>` | same page paths | xrnwal: `xrnwal://bill/<id>`, `xrnwal://account/<id>`, `xrnwal://plan/<id>` (new) |
 | xrnhome item | xrnhub window: `/xrnhome/#/item/<id>` (route new) | same | xrnhome: `xrnhome://item/<id>` (scheme new, Expo Linking) |
+| xrnrule page (Today's limits and gates) | xrnhub window: `/xrnrule/`, which has no address for one block | same | not used: the hub app has no Today |
+| xrnlrn page (Today's cards) | xrnhub window: `/xrnlrn/` | same | not used: the hub app has no Today |
 | xrnins song | xrnhub window: `/xrnins/#song/<id>` (route new) | same | the xrnins page in the browser |
 | xrnloop habit | xrnhub window: `/xrnloop/#/habit/<uuid>` (exists) | same | xrnloop: `xrnloop://habit/<uuid>` (new; it looks up the row id and starts ShowHabitActivity) |
 | xrnmail thread | `xrnmail://thread/<account>/<thread>` (new), reusing the notices' `open-thread` | no Mail group | xrnmail-android: explicit intent with the thread id (new, guarded by its search permission) |
@@ -184,7 +190,7 @@ pattern, or an address that isn't http(s), leaves the row unopenable (dimmed), n
 - **Type**: results after 120 ms without a key; `/` or Ctrl+K anywhere on the hub focuses the box.
 - **↑ ↓**, **Enter** opens, **Tab** jumps to the next group, **Esc** clears.
 - **+N** on a group: the rest of that source, up to 50.
-- **A bill**: its sheet over the page; Esc closes it.
+- **A wallet bill, account or plan**: the Wallet page, at it.
 - The address keeps the query (`#search/<q>`), so Back works. The query isn't kept anywhere else:
   not in localStorage, which every page on the server's shared origin can read.
 
@@ -251,17 +257,19 @@ pattern, or an address that isn't http(s), leaves the row unopenable (dimmed), n
   `systemd-run --user --scope`, so what opens outlives the panel and the shell; `uwsm-app` would
   write the whole argument list, so someone's search, in the journal.
 
-## Phone: Search tab (xrnhub app)
+## Phone: Search (xrnhub app)
 
 ### What it shows
-- A fourth tab, Search, in the bottom bar (Server, Review, Apps, Search). The box is focused with
-  the keyboard up when the tab opens.
+- A button in the top bar, beside the menu, on every tab and on Settings. It opens Search as a page
+  over the one it was tapped on: a back arrow and the box, focused with the keyboard up.
 - Top, then groups, as the web page. Mail and Notes come from the phone itself.
 - "Offline": server groups are gone and Mail and Notes still show.
 - No way into xrnnote's own search: the notes are right there. xrnimg's is.
 
 ### What you can do
 - Type (from 2 characters, 150 ms), tap a row to open it in its app, "+N" for more.
+- **Back**, the phone's or the arrow, closes it, on the tab it was opened from, scrolled to where it was.
+- Coming back from a result finds the search as it was left. Closing Search forgets it.
 - An app that isn't installed, or that hasn't granted its search: that group is left out.
 
 ### Reading the phone's own mail and notes
@@ -284,17 +292,18 @@ pattern, or an address that isn't http(s), leaves the row unopenable (dimmed), n
 - Below Android 12, which doesn't know knownSigner, the hub isn't let in.
 - The hub app adds the providers' authorities to its `<queries>`. It ranks their rows with the
   Kotlin port of `find.py`, checked against `search_cases.json`.
-- Results live only in memory while the tab shows them, never in the hub app's `PageCache`.
+- What's typed and found lives only in memory while Search is open, never in the hub app's `PageCache`
+  or its saved state. If Android ends the app meanwhile, it comes back on the tab underneath.
 
 ## What each part gains
 
 - **xrnhub server**: `hublib/find.py`; readers for xrnmark (bookmarks, tabs) and xrnimg (albums,
   places, days), all read-only; `/api/v1/search`; `search` as a token path; `docs/api.md`. The log
   line shows `q=…` in place of the search text, for every route.
-- **xrnhub web**: the Search tab and the bill sheet. Demo data for it in `tests/demo_server.py`.
+- **xrnhub web**: the Search tab. Demo data for it in `tests/demo_server.py`.
 - **xrnhub desktop**: the Search sidebar row, `--open=`, the `xrncal:`/`xrnmail:` allowance, and the
   mail bridge to the hub view.
-- **xrnhub phone**: the Search tab, the provider client, the intent table, and `<queries>`.
+- **xrnhub phone**: Search, the provider client, the intent table, and `<queries>`.
 - **xrnhub `launcher/`**: `xrn-search`, the plugin, the menu row, `install.sh`.
 - **xrncal-desktop**: `xrncal://event|day` in `second-instance` and at start; the desktop entry's
   MimeType. **xrncal-android**: the `uid` extra on the existing time link.
@@ -358,11 +367,12 @@ pattern, or an address that isn't http(s), leaves the row unopenable (dimmed), n
   - the log line never holds the query;
   - the speed bound on 50,000 made-up results (a laptop-side guard).
 - **Hub web** (`node --test`): rows built without `innerHTML` from data; keys; `#search/<q>`
-  round trip; the bill sheet. `demo_server.py` has data to search.
+  round trip; wallet results linking to the Wallet page. `demo_server.py` has data to search.
 - **Hub desktop**: `--open=` accepts only the window's pages; only `xrncal:` and `xrnmail:` get out;
   the mail bridge exists in the hub view and in no other; `test:window` searches the demo server.
 - **Hub phone**: the Kotlin ranking against `search_cases.json`; the intent table, one case per
-  verb, and bad ids refused; a missing app or a refused provider leaves its group out.
+  verb, and bad ids refused; a missing app or a refused provider leaves its group out; Search opened and
+  closed over a tab, and a result opened from it.
 - **Laptop helper**: made-up `mail.sqlite` built by xrnmail's own migrations (copied fixture),
   unknown `user_version` → no Mail; a stub hub, a timeout → Offline; opening runs argument lists.
 - **xrnmail**: the "Read by xrn-search" columns exist after every migration; `xrnmail://` links

@@ -27,6 +27,17 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
                                     (source, id)
     POST   /api/health/delete       {"source", "id"} or {"source", "kind", "at": ms}: one record taken
                                     back by hand (a guest's weighing); answers {deleted}, 0 if gone
+    POST   /api/health/goals        {"steps": N}: the goals xrnfit keeps, which /api/v1/health gives
+                                    back as "goals"; answers {goals}
+    POST   /api/health/live         {"day", "steps", "at": ms}: the watch's own count of a day's steps
+                                    so far, which that day's steps never read less than (the highest
+                                    sent is kept); answers {"ok": true, steps}, the day's count kept
+    POST   /api/weather/place       {"name", "lat", "lon"} from /api/v1/weather/places, or
+                                    {"name": null}: the watch's place, which /api/v1/weather gives the
+                                    weather at (hublib/weather.py); answers {place}
+    PUT    /api/weather/places      {"places": [{"name", "lat", "lon", …}], "notices": {…}} with
+                                    If-Match: every place kept, in order, and which notices are
+                                    wanted; answers the list as kept (412 when it has changed)
 
     xrnkey, the keyboard, which has no network of its own; the phone app talks for it
     (hublib/keyboard.py):
@@ -49,6 +60,16 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     GET    /api/xrnfit/update               its newest release, {versionCode, versionName, apk, size,
                                             sha256}; 404 if none
     GET    /api/xrnfit/update/<apk>         that APK, resumable with Range as the keyboard's
+    GET    /api/xrntool/update              the same for xrntool, and its APK under it
+    GET    /api/xrnwea/update               the same for xrnwea, and its APK under it
+    GET    /api/xrnpi/update                the same for xrnpi, the piano, which has no network of its
+                                            own either: the phone app talks for it
+
+    xrnpi's recordings (hublib/piano.py):
+    GET    /api/piano/takes                 {takes: [{id, sha256}]}, every one kept
+    GET    /api/piano/takes/<id>            {id, sha256, data}, data its gzipped text in base64
+    POST   /api/piano/takes                 {"id", "data"} keeps one, {"id", "gone": true} marks it
+                                            deleted (dropped after 90 days); answers {id, sha256}
 
     The personal API, read-only (docs/api.md). A read-only token works here and nowhere else:
     GET    /api/v1                        what's here, and what each source holds
@@ -58,6 +79,8 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     GET    /api/v1/money                  accounts and balances, categories, budgets, repeats, savings
     GET    /api/v1/money/transactions     ?from=&to=, or ?id= for one
     GET    /api/v1/inventory              the home inventory and shopping list
+    GET    /api/v1/cards                  xrnlrn's decks and what is left of today
+    GET    /api/v1/cards/days             ?from=&to=, what was answered and whether the day was done
     GET    /api/v1/songs                  the song-of-the-day list and what's on hold (the owner's)
     GET    /api/v1/blocks                 xrnrule's blocks and today's use
     GET    /api/v1/blocks/events          ?from=&to=, what the devices logged
@@ -75,6 +98,14 @@ proxy such as Tailscale Funnel, which may or may not strip that prefix.
     GET    /api/v1/search                 ?q=&source=&limit=, everything above found by its words, with
                                           the bookmarks, open tabs and photo albums (hublib/search.py).
                                           The text searched for is never in the log (SEARCHED)
+    GET    /api/v1/weather                now, 24 hours and 7 days at the watch's place
+    GET    /api/v1/forecast               every place kept: now, 48 hours, 14 days, warnings, notices
+    GET    /api/v1/forecast/detail        ?place=, one of them by the hour for 14 days, with each model's own
+    GET    /api/v1/weather/scores         how near each source came at each place over 30 days
+    GET    /api/v1/radar                  ?lat=&lon=&km=, the last hour's rain pictures nearest a place
+    GET    /api/v1/radar/<name>           one of those pictures or map layers, a PNG
+    GET    /api/v1/rates                  the newest day's exchange rates, as xrnwal's server keeps them
+    GET    /api/v1/weather/places         ?q=, places to pick from, from Open-Meteo's place search
 
     The monitor, for the first user in the users file only:
     GET    /api/server/now?since=MS       every gauge and service, live points since MS, and xrnfit's
@@ -108,12 +139,14 @@ device token can't make a cookie. Any other path serves web/.
     python3 xrnhub.py token add|list|revoke ... --data ~/xrnhub/data --users ~/.config/xrn-sync/users
 """
 import argparse
+import faulthandler
 import gzip
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -123,7 +156,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hublib import api, apps, daybook, devices, health, keyboard, laptop, login, logscan, metrics, review, rules, search, tokens  # noqa: E402
+from hublib import api, apps, daybook, devices, health, keyboard, laptop, login, logscan, metrics, piano, review, rules, search, stuck, tokens, weather, wx_notices, wx_radar  # noqa: E402
 from hublib.inventory import Inventory  # noqa: E402
 from hublib.log import BadEvent, HubLog  # noqa: E402
 from hublib.machine import BY_NAME, SERVICES, Machine, answers  # noqa: E402
@@ -139,6 +172,7 @@ PREFIX = "/xrnhub"
 TICK_S = 60  # how often the background work looks for something to do
 RULES_EVERY_S = 300
 PRUNE_EVERY_S = 86400
+WEATHER_EVERY_S = 300  # each source is asked only once its own answer is old (weather.FRESH_S)
 REVIEW_CACHE_S = 60
 SERVICE_CACHE_S = 30
 MONITOR_STALE_S = 180  # the monitor checks every minute; past this its word is too old to repeat
@@ -159,7 +193,8 @@ WEB_NAME = re.compile(r"(?:fonts/|apps/)?[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 DOWNLOAD_STALL_S = 15 * 60
 BYTE_RANGE = re.compile(r"bytes=(\d{0,15})-(\d{0,15})")
 DAY_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
-FIT_UPDATE = "/api/xrnfit/update"  # xrnfit's releases, kept here as the keyboard's are
+# The releases kept here as the keyboard's are, for the apps that update themselves from the hub.
+APP_UPDATES = {f"/api/{app}/update": app for app in ("xrnfit", "xrntool", "xrnwea", "xrnpi")}
 MAX_LOG_LINES = 300
 MAX_LOG_SEARCH = 80
 BASE_HEADERS = {
@@ -192,6 +227,8 @@ class Hub:
         self.service_cache = (0, [])
         self.last_rules = 0
         self.last_prune = 0
+        self.last_weather_prune = -PRUNE_EVERY_S
+        self.weather_wanted = threading.Event()  # set when a place is added, so it's read at once
         prefix = os.environ.get("PREFIX", sys.prefix)
         self.machine = machine or Machine(home, prefix)
         self.monitor = Watcher(
@@ -254,6 +291,7 @@ class Hub:
         view["nudges"] = rules.live(saved, f, self.log.dismissed(user, view["day"]))
         # How many are turned off: Today lists the rules to turn back on only while any is.
         view["nudgesOff"] = sum(1 for rule in saved if not rule["on"])
+        view["weather"] = weather.glance(self.log.db(user))
         return view
 
     def review(self, user, fresh=False):
@@ -297,6 +335,31 @@ class Hub:
         self.service_cache = (time.monotonic(), found)
         return found
 
+    def weather_tick(self):
+        """One round of the weather: what's due for every user's places, then each user's notices."""
+        forecasts = weather.FORECASTS
+        users = {user: weather.places(self.log.db(user)) for user in self.login.names()}
+        wanted = {weather.key_of(where): where for kept in users.values() for where in kept["places"]}
+        watched = [weather.place(self.log.db(user)) for user in users]
+        wanted.update((weather.key_of(where), where) for where in watched if where)
+        if not wanted:
+            return
+        forecasts.refresh(wanted.values())
+        forecasts.read_usual(wanted.values())
+        now = datetime.now()
+        for user, kept in users.items():
+            ready = [forecasts.weather(where) for where in kept["places"] if forecasts.ready(where)]
+            # The first is whose day the notices are about, so without it there are none yet.
+            if not ready or ready[0]["id"] != weather.key_of(kept["places"][0]):
+                continue
+            calendar = self.source(user).calendar
+            events = [{"title": o["title"], "start": o["start"].astimezone(), "end": o["end"].astimezone()}
+                      for o in (calendar.between(now.date(), now.date() + timedelta(days=1)) if calendar.ready else []) if not o["allDay"]]
+            wx_notices.run(self.log.db(user), ready, kept["notices"], events, forecasts.clock())
+        if forecasts.scores and time.monotonic() - self.last_weather_prune >= PRUNE_EVERY_S:
+            forecasts.scores.prune(now.date().isoformat())
+            self.last_weather_prune = time.monotonic()
+
     def background_tick(self):
         """One pass: the calendar and rules, each when due, and what search needs read before it is first
         asked. Nothing here stops the next."""
@@ -315,6 +378,18 @@ class Hub:
             search.finder(self.source(user)).warm(owner=i == 0)
         self.last_rules = clock if rules_due else self.last_rules
         self.last_prune = clock if prune_due else self.last_prune
+
+
+def weather_rounds(hub):
+    """Keeps the forecasts read, so no app waits for them: its own thread, since a slow source would hold
+    up the rules."""
+    while True:
+        try:
+            hub.weather_tick()
+        except Exception as e:  # noqa: BLE001 - a bad file must not end the loop
+            sys.stderr.write(f"weather: {type(e).__name__}: {e}\n")
+        hub.weather_wanted.wait(WEATHER_EVERY_S)
+        hub.weather_wanted.clear()
 
 
 def background(hub):
@@ -429,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
     hub = None
+    watch = None  # a stuck.Watch: each request is noted while it runs
     served = 0  # requests answered on this connection
 
     def handle_one_request(self):
@@ -445,7 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             if not begun:
                 self.close_connection = True
                 return
-        super().handle_one_request()
+        try:
+            super().handle_one_request()
+        finally:
+            if self.watch:
+                self.watch.end()
         self.served += 1
 
     def parse_request(self):
@@ -456,6 +536,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD", "OPTIONS") and from_another_site(self.headers):
             self.send(403, "refused: sent from another site's page")
             return False
+        if self.watch:
+            self.watch.begin("".join(caller(self).split()) or "-", self.command, self.path)
         return True
 
     def log_request(self, code="-", size="-"):
@@ -614,8 +696,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.get_v1(path)
         if path in ("/api/keyboard/update", "/api/keyboard/words") or path.startswith("/api/keyboard/update/"):
             return self.get_keyboard(path)
-        if path == FIT_UPDATE or path.startswith(FIT_UPDATE + "/"):
-            return self.get_fit_update(path)
+        if path == "/api/piano/takes" or path.startswith("/api/piano/takes/"):
+            return self.get_takes(path)
+        for held, app in APP_UPDATES.items():
+            if path == held or path.startswith(held + "/"):
+                return self.get_app_update(path, held, app)
         known = ("/api/today", "/api/day", "/api/review", "/api/services", "/api/rules", "/api/apps")
         if path not in known:
             return self.send(404, "not found")
@@ -644,6 +729,12 @@ class Handler(BaseHTTPRequestHandler):
         user = self.who(token_ok=True)
         if not user:
             return None
+        if path.startswith("/api/v1/radar/"):
+            # A picture never changes once taken, and a map layer hardly ever, so a page may keep them.
+            picture = wx_radar.RADAR.picture(path.removeprefix("/api/v1/radar/"))
+            if picture is None:
+                return self.send(404, "not found")
+            return self.send(200, picture, "image/png", cache="private, max-age=3600")
         ask = api.Ask(self.hub.source(user), self.hub.log, user, datetime.now(),
                       lambda name, fallback: unquote(self.query(name, fallback), errors="replace"),
                       owner=user == next(iter(self.hub.login.names()), None))
@@ -659,7 +750,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500, "search failed")
         if doc is None:
             return self.send(404, "not found")
-        return self.send_json(doc)
+        if path.rstrip("/") != "/api/v1/forecast":
+            return self.send_json(doc)
+        # The phone asks every half hour, and every time it's opened: what it has already isn't sent again. The tag is
+        # the body's own SHA-256, so the phone works it out from the copy it keeps.
+        body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode(errors="replace")
+        tag = f'"{hashlib.sha256(body).hexdigest()}"'
+        if self.headers.get("If-None-Match") == tag:
+            return self.send(304, headers={"ETag": tag})
+        return self.send(200, body, "application/json; charset=utf-8", {"ETag": tag})
 
     def get_keyboard(self, path):
         # The login comes first, so a caller without one can't even tell whether a release exists.
@@ -680,11 +779,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_purged(e)
         return self.send_release(path, "/api/keyboard/update", keyboard.APP)
 
-    def get_fit_update(self, path):
+    def get_takes(self, path):
+        user = self.who()
+        if not user:
+            return None
+        db = self.hub.log.db(user)
+        if path == "/api/piano/takes":
+            return self.send_json(piano.listing(db))
+        found = piano.read(db, path.removeprefix("/api/piano/takes/"))
+        return self.send_json(found) if found else self.send(404, "not found")
+
+    def get_app_update(self, path, route, app):
         # As the keyboard's: the login first, a session or the phone's device login.
         if not self.who():
             return None
-        return self.send_release(path, FIT_UPDATE, FIT)
+        return self.send_release(path, route, app)
 
     def send_release(self, path, route, app):
         """[app]'s release at [route] (app.json, cleaned), or its APK at [route]/<apk>."""
@@ -786,6 +895,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, "bad since")
             lean = self.query("lean", "") == "1"
             doc = watcher.now_doc(since, feed=self.query("feed", "") == "1", live=self.query("live", "1") != "0", lean=lean)
+            # The laptop's backups, which only it can see fail (hublib/laptop.py), with the server's own.
+            doc["problems"] = laptop.problems(self.hub.log, user) + doc["problems"]
             if not lean:
                 # xrnfit has no service to list, so it comes as a card of its own.
                 doc["health"] = self.hub.fit_card(user)
@@ -908,7 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             cookie = login.session_cookie(self.hub.login.make_session(user), login.SESSION_S)
             return self.send(200, '{"ok":true}', "application/json", {"Set-Cookie": cookie})
-        if path not in ("/api/events", "/api/nudges/dismiss", "/api/health", "/api/health/delete", "/api/keyboard/words"):
+        if path not in ("/api/events", "/api/nudges/dismiss", "/api/health", "/api/health/delete", "/api/health/goals",
+                        "/api/health/live", "/api/keyboard/words", "/api/piano/takes", "/api/weather/place"):
             return self.send(404, "not found")
         user = self.who()
         if not user:
@@ -927,8 +1039,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, str(e))
             self.hub.fit_cache.pop(user, None)
             return self.send_json({"deleted": gone})
+        if path == "/api/health/goals":
+            try:
+                kept = health.set_goals(self.hub.log, user, doc)
+            except health.BadHealth as e:
+                return self.send(400, str(e))
+            return self.send_json({"goals": kept})
+        if path == "/api/health/live":
+            try:
+                kept = health.set_live(self.hub.log, user, doc)
+            except health.BadHealth as e:
+                return self.send(400, str(e))
+            self.hub.fit_cache.pop(user, None)  # the Overview's card shows today's steps
+            return self.send_json({"ok": True, "steps": kept})
         if path == "/api/keyboard/words":
             return self.post_words(user, doc)
+        if path == "/api/piano/takes":
+            try:
+                return self.send_json(piano.write(self.hub.log.db(user), doc))
+            except piano.BadTake as e:
+                return self.send(400, str(e))
+        if path == "/api/weather/place":
+            try:
+                kept = weather.set_place(self.hub.log, user, doc)
+            except weather.BadPlace as e:
+                return self.send(400, str(e))
+            self.hub.weather_wanted.set()
+            return self.send_json({"place": kept})
         events = doc.get("events") if isinstance(doc, dict) else None
         if not isinstance(events, list) or not 1 <= len(events) <= 200:
             return self.send(400, 'body must be {"events": [...]}')
@@ -980,7 +1117,29 @@ class Handler(BaseHTTPRequestHandler):
         hub.log.dismiss(user, rule, daybook.habit_day(datetime.now(), start_hour).isoformat())
         return self.send_json({"ok": True})
 
+    def put_places(self):
+        user = self.who()
+        if not user:
+            return None
+        doc = self.body()
+        if doc is None:
+            return None
+        want = (self.headers.get("If-Match") or "").strip().removeprefix("W/").strip('"')
+        if not want:
+            return self.send(428, "If-Match required")
+        try:
+            kept = weather.set_places(self.hub.log, user, doc, int(want) if want.isdecimal() and len(want) < 16 else -1)
+        except weather.BadPlace as e:
+            return self.send(400, str(e))
+        except weather.Changed:
+            now = weather.places(self.hub.log.db(user))["version"]
+            return self.send(412, "changed since you read it", headers={"ETag": f'"{now}"'})
+        self.hub.weather_wanted.set()
+        return self.send_json(kept, {"ETag": f'"{kept["version"]}"'})
+
     def do_PUT(self):
+        if self.route() == "/api/weather/places":
+            return self.put_places()
         if self.route() != "/api/rules":
             return self.send(404, "not found")
         user = self.who()
@@ -1064,7 +1223,13 @@ def main():
     os.makedirs(data, mode=0o700, exist_ok=True)
     hub = Hub(data, os.path.expanduser(args.users), os.path.expanduser(args.home), os.path.expanduser(args.web))
     Handler.hub = hub
+    Handler.watch = stuck.Watch()
+    threading.Thread(target=Handler.watch.run, daemon=True).start()
+    # `kill -USR1 <pid>` writes every thread's stack to the log, for a hub that's stuck elsewhere.
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     threading.Thread(target=background, args=(hub,), daemon=True).start()
+    weather.FORECASTS.keep_in(data)
+    threading.Thread(target=weather_rounds, args=(hub,), daemon=True).start()
     threading.Thread(target=hub.monitor.run, daemon=True).start()
     srv = HubServer((args.host, args.port), Handler)
     sys.stderr.write(f"xrnhub on http://{args.host}:{args.port}, data in {data}\n")

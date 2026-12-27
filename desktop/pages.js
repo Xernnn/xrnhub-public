@@ -20,8 +20,11 @@ const PAGES = [
   { id: 'insta', label: 'Insta', group: 'apps', view: 'insta', path: '/xrnins/', service: 'xrnins', icon: 'xrnins.svg' },
   { id: 'photos', label: 'Photos', group: 'apps', view: 'photos', path: '/xrnimg/', service: 'xrnimg', icon: 'xrnimg.svg' },
   { id: 'notes', label: 'Notes', group: 'apps', view: 'notes', path: '/xrnnote/', service: 'xrnnote', icon: 'xrnnote.svg' },
-  { id: 'documents', label: 'Documents', group: 'apps', view: 'documents', path: '/xrndocs/', service: 'xrndocs', icon: 'xrndocs.svg' },
-  { id: 'cards', label: 'Cards', group: 'apps', view: 'cards', path: '/xrncards/', service: 'xrncards', icon: 'xrncards.svg' }
+  { id: 'documents', label: 'Documents', group: 'apps', view: 'documents', path: '/xrndoc/', service: 'xrndoc', icon: 'xrndoc.svg' },
+  { id: 'cards', label: 'Cards', group: 'apps', view: 'cards', path: '/xrnlrn/', service: 'xrnlrn', icon: 'xrnlrn.svg' },
+  // Last, so the pages Ctrl+1 to Ctrl+9 show are the ones they always have (16 Dec 2026). xrnwal-sync
+  // serves it at its root, signed in by the shared cookie as xrnnote's page is.
+  { id: 'wallet', label: 'Wallet', group: 'apps', view: 'wallet', path: '/xrnwal/', service: 'xrnwal', icon: 'xrnwal.svg' }
 ]
 // Radicale's own page (/.web/) isn't here: it only makes and renames calendars, which xrncal does,
 // and it asks for the calendar password every time, in a look of its own.
@@ -35,9 +38,12 @@ const NUMBERED = PAGES.filter(page => !page.key).slice(0, 9)
 const HUB_TABS = new Set(PAGES.filter(page => page.view === 'hub').map(page => page.hash))
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 // The sync password's services, by the realm each names when it asks for a password. XrnTube and
-// Radicale take the calendar password instead.
-const SYNC_REALMS = new Set(['xrnhub', 'xrnloop', 'xrnrule', 'xrnwal', 'xrnhome', 'xrnins', 'xrnimg', 'xrnnote', 'xrndocs', 'xrncards'])
-const PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen'])
+// Radicale take the calendar password instead. xrndoc and xrnlrn asked as xrndocs and xrncards until
+// 2026-12-16, and a server not deployed since still does; those two go once both have been.
+const SYNC_REALMS = new Set(['xrnhub', 'xrnloop', 'xrnrule', 'xrnwal', 'xrnhome', 'xrnins', 'xrnimg', 'xrnnote', 'xrndoc', 'xrnlrn', 'xrndocs', 'xrncards'])
+// The keyboard is for Cards' drills: in full screen, a page that locks it gets the desktop's own
+// shortcuts too (Super+W and the like), which Chromium asks the compositor to hold back.
+const PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen', 'keyboardLock'])
 const OUTSIDE_GAP_MS = 1000
 const MAX_OPEN = 4096
 const REFUSED_WITHIN_MS = 10_000
@@ -97,6 +103,14 @@ function keyOf(page) {
 function pageForKey(key, from) {
   if (/^[1-9]$/.test(key)) return NUMBERED[Number(key) - 1]?.id ?? null
   return key === 'k' && from !== 'hub' ? 'search' : null
+}
+
+// Pages whose own Ctrl+F goes to their search box, which looks through all they hold and not only what is drawn.
+const FIND_THEMSELVES = new Set(['insta'])
+
+/** Whether Ctrl+F pressed in the view [from] (null: the sidebar) opens the window's find bar. */
+function findsHere(from) {
+  return !FIND_THEMSELVES.has(from)
 }
 
 /** A page's id as it is now, for one kept from before (the last page, `--page=`): null if none. */
@@ -356,6 +370,7 @@ module.exports = {
   allowedPermission,
   answersLogin,
   currentId,
+  findsHere,
   idleViews,
   keyOf,
   leaveQuestion,

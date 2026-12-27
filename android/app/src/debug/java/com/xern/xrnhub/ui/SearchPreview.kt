@@ -1,6 +1,6 @@
 package com.xern.xrnhub.ui
 
-// The Search tab with made-up results, for rendering without a phone or a server:
+// The Search page with made-up results, for rendering without a phone or a server:
 //   android preview render "?:app" --fqn=com.xern.xrnhub.ui.SearchPreviewKt.SearchLight
 
 import android.content.res.Configuration
@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.xern.xrnhub.data.DeviceRow
+import com.xern.xrnhub.data.Findings
 import com.xern.xrnhub.data.Opens
 import com.xern.xrnhub.data.SearchAnswer
 import com.xern.xrnhub.data.SearchGroup
@@ -47,7 +48,7 @@ private val notes = deviceGroup("notes", listOf(DeviceRow("n", "Questions for th
 @Composable
 private fun Sheet(typed: String, found: Findings?) = HubTheme {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
-        SearchContent(typed, {}, found, opens = { it != null }, open = {}, showRest = {}, focus = false)
+        SearchContent(typed, {}, found, close = {}, opens = { it != null }, open = {}, showRest = {}, focus = false)
     }
 }
 

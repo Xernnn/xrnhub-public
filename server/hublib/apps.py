@@ -12,21 +12,23 @@ scanned for it:
     week         of those, how many came in over the last 7 days, for apps whose records carry dates
     lastIn       when the app last wrote here: its own files' times, the newest event it sent the hub,
                  the newest health record (xrnfit), the last change to the keyboard's words (xrnkey)
+                 or to the piano's recordings (xrnpi)
     laptop       what the laptop has of an app that runs there, as the laptop last said (laptop_version):
                  the version installed, and any other one still running from an earlier install
     released     the newest release the server hands out, from a service's update/ folder: a phone
                  app's app.json, an extension's updates.xml; for an app the hub keeps (xrnkey,
-                 xrnfit), from the hub's own update/<app>/. The page shows it only where it isn't
+                 xrnfit, xrntool, xrnwea, xrnpi), from the hub's own update/<app>/. The page shows it only where it isn't
                  the catalogue's version: an update not handed out yet, or a catalogue behind its repo
 
 The live part reads the owner's files and sums every account's records, so it's for the owner, as
 the monitor is; any other account gets the catalogue, up or down, and the releases. An answer is
 kept for a little while, since the page asks again every minute and the facts change slower.
 
-xrnfit and xrnkey have no service: the hub keeps xrnfit's health, xrnkey's words, and both apps' releases. Its row names the hub as its server, so the
-card says which one it talks to, as every other app's does, and is up or down with the hub. The
-Server page's Overview has a card for it, fit_card(), built from the same lastIn and week as its row
-here, and Services lists it from that card.
+xrnfit, xrnkey, xrntool, xrnwea and xrnpi have no service: the hub keeps xrnfit's health, xrnkey's words,
+xrnwea's places and forecasts, xrnpi's recordings, and all five apps' releases. Their rows name the hub as their server, so the card says which one it talks
+to, as every other app's does, and is up or down with the hub. The
+Server page's Overview has a card for xrnfit, fit_card(), built from the same lastIn and week as its
+row here, and Services lists it from that card.
 """
 import json
 import os
@@ -35,9 +37,9 @@ import threading
 import time
 from collections import namedtuple
 
-from . import daybook, health, keyboard
+from . import daybook, health, keyboard, piano
 from .log import APP_NAME
-from .machine import BY_NAME as SERVICES
+from .machine import BY_NAME as SERVICES, home_folder
 from .sources import insta_db
 
 CACHE_S = 30
@@ -63,9 +65,10 @@ Group = namedtuple("Group", "id title")
 # keeps there. package: its Android application id. web: its own page on this host. kept_by: the
 # service that keeps its data when it has none of its own. version: its repo's version, or
 # ((place, version), ...) where its parts are numbered apart. repos: ((place, repo), ...) for an app
-# in more than one repo; [repo] is then the one it started in.
-App = namedtuple("App", "name group runs repo public logo service holds package web kept_by version repos",
-                 defaults=(None, None, None, None, None, None, None))
+# in more than one repo; [repo] is then the one it started in. old_package: the application id it had
+# before a rename, which the phone may still have installed beside the new one.
+App = namedtuple("App", "name group runs repo public logo service holds package web kept_by version repos old_package",
+                 defaults=(None, None, None, None, None, None, None, None))
 
 GROUPS = (
     Group("time", "Time and habits"),
@@ -78,54 +81,69 @@ GROUPS = (
 APPS = (
     App("xrncal", "time",
         ("Phone", "Laptop", "Server"), "xrncal-desktop", True, "apps/xrncal.svg", service="calendar", holds="calendar",
-        package="com.xern.xrncal", version=(("Phone", "1.7.1"), ("Laptop", "1.5.0")),
+        package="com.xern.xrncal", version=(("Phone", "1.16.0"), ("Laptop", "1.11.0")),
         repos=(("Phone", "xrncal-android"), ("Laptop", "xrncal-desktop"))),
     App("xrnloop", "time",
         ("Phone", "Laptop", "Server"), "xrnloop", True, "apps/xrnloop.svg", service="xrnloop",
-        holds="xrnloop", package="com.xern.xrnloop", web="/xrnloop/", version="2.7.0"),
+        holds="xrnloop", package="com.xern.xrnloop", web="/xrnloop/", version="2.11.0"),
     App("xrnnote", "time",
         ("Phone", "Laptop", "Server"), "xrnnote", False, "apps/xrnnote.svg", service="xrnnote",
-        holds="xrnnote", package="com.xern.xrnnote", web="/xrnnote/", version="1.5.0"),
+        holds="xrnnote", package="com.xern.xrnnote", web="/xrnnote/", version="1.8.0"),
     # The laptop daemon has no number of its own.
     App("xrnrule", "time",
         ("Phone", "Laptop", "Browser", "Server"), "xrnrule", True, "apps/xrnrule.svg", service="xrnrule",
-        holds="xrnrule", package="com.xern.xrnrule", web="/xrnrule/", version=(("Phone", "0.11.1"), ("Browser", "2.3.16"))),
-    # Flashcards and their history, in place of Anki (10 Dec 2026).
-    App("xrncards", "time",
-        ("Phone", "Laptop", "Server"), "xrncards", False, "apps/xrncards.svg", service="xrncards",
-        holds="xrncards", package="com.xern.xrncards", web="/xrncards/", version="0.2.1"),
+        holds="xrnrule", package="com.xern.xrnrule", web="/xrnrule/", version=(("Phone", "0.16.0"), ("Laptop", "0.17.0"), ("Browser", "2.6.0"))),
+    # Flashcards and their history, in place of Anki (10 Dec 2026), and courses (20 Dec 2026). xrnlrn was xrncards until
+    # 2026-12-16, and installs as a new app: the old one stays on the phone until the new one has
+    # synced, so its card falls back to it. old_package goes once it's removed.
+    App("xrnlrn", "time",
+        ("Phone", "Laptop", "Server"), "xrnlrn", False, "apps/xrnlrn.svg", service="xrnlrn",
+        holds="xrnlrn", package="com.xern.xrnlrn", web="/xrnlrn/", version="0.16.0",
+        old_package="com.xern.xrncards"),
+    # A calculator and converter, and a clock; later an infrared remote (20 Dec 2026). No server of its
+    # own: the hub gives it the day's exchange rates and the last nights, and keeps its releases.
+    App("xrntool", "time",
+        ("Phone", "Server"), "xrntool", False, "apps/xrntool.svg", package="com.xern.xrntool",
+        kept_by="xrnhub", version="0.7.0"),
+    # The weather, in place of Weawow (20 Dec 2026). The hub reads it, blends it and keeps the places.
+    App("xrnwea", "time",
+        ("Phone", "Server"), "xrnwea", False, "apps/xrnwea.svg", package="com.xern.xrnwea",
+        kept_by="xrnhub", version="0.8.0"),
+    # The laptop's is a page of xrnwal-sync's own (16 Dec 2026), numbered apart from the phone app.
     App("xrnwal", "life",
-        ("Phone", "Server"), "xrnwal", True, "apps/xrnwal.svg", service="xrnwal", holds="xrnwal",
-        package="com.xern.xrnwal", version="1.7.1"),
+        ("Phone", "Laptop", "Server"), "xrnwal", True, "apps/xrnwal.svg", service="xrnwal", holds="xrnwal",
+        package="com.xern.xrnwal", web="/xrnwal/", version=(("Phone", "2.6.0"), ("Laptop", "0.8.0"))),
     App("xrnhome", "life",
         ("Phone", "Laptop", "Server"), "xrnhome", True, "apps/xrnhome.svg", service="xrnhome", holds="xrnhome",
-        package="com.xern.xrnhome", web="/xrnhome/", version="1.6.0"),
+        package="com.xern.xrnhome", web="/xrnhome/", version="1.12.0"),
     App("xrnimg", "life",
         ("Phone", "Laptop", "Server"), "xrnimg", False, "apps/xrnimg.svg", service="xrnimg",
-        holds="xrnimg", package="com.xern.xrnimg", web="/xrnimg/", version="0.12.0"),
-    # Important papers, sealed on the device that scans or imports them (10 Dec 2026).
-    App("xrndocs", "life",
-        ("Phone", "Laptop", "Server"), "xrndocs", False, "apps/xrndocs.svg", service="xrndocs",
-        holds="xrndocs", package="com.xern.xrndocs", web="/xrndocs/", version="0.1.2"),
+        holds="xrnimg", package="com.xern.xrnimg", web="/xrnimg/", version="0.24.0"),
+    # Important papers, sealed on the device that scans or imports them (10 Dec 2026). xrndoc was
+    # xrndocs until 2026-12-16, and installs as a new app beside the old one, as xrnlrn does.
+    App("xrndoc", "life",
+        ("Phone", "Laptop", "Server"), "xrndoc", False, "apps/xrndoc.svg", service="xrndoc",
+        holds="xrndoc", package="com.xern.xrndoc", web="/xrndoc/", version="0.5.0",
+        old_package="com.xern.xrndocs"),
     App("xrnfit", "life",
         ("Phone", "Server"), "xrnfit", False, "apps/xrnfit.svg", holds="xrnfit", package="com.xern.xrnfit",
-        kept_by="xrnhub", version="1.6.0"),
+        kept_by="xrnhub", version="1.21.0"),
     # The phone app is xrnmail-android, a repo of its own that isn't public yet; the card links xrnmail.
     App("xrnmail", "focus",
         ("Phone", "Laptop", "Server"), "xrnmail", True, "apps/xrnmail.svg", service="xrnmail",
-        holds="xrnmail", package="com.xern.xrnmail", version=(("Phone", "0.7.1"), ("Laptop", "1.5.0"))),
+        holds="xrnmail", package="com.xern.xrnmail", version=(("Phone", "0.15.0"), ("Laptop", "1.11.0"))),
     App("xrntube", "focus",
         ("Browser", "Server"), "xrntube", True, "apps/xrntube.svg", service="xrntube", holds="xrntube",
-        version="2.3.2"),
+        version="2.4.0"),
     App("xrnsoc", "focus",
         ("Browser",), "xrnsoc", True, "apps/xrnsoc.svg", version="2.3.1"),
     App("xrnmark", "focus",
         ("Browser", "Server"), "xrnmark", False, "apps/xrnmark.svg", service="xrnmark", holds="xrnmark",
-        version="0.3.0"),
+        version="0.3.2"),
     # Files, the clipboard, codes and notices between the phone and the laptop (10 Dec 2026).
     App("xrndrop", "focus",
         ("Phone", "Laptop", "Server"), "xrndrop", False, "apps/xrndrop.svg", service="xrndrop",
-        holds="xrndrop", package="com.xern.xrndrop", version="0.1.1"),
+        holds="xrndrop", package="com.xern.xrndrop", version=(("Phone", "0.5.0"), ("Laptop", "0.4.0"))),
     # The owner's child's devices (27 Nov 2026): an agent on the laptop and the phone, an extension,
     # and its hub on the home server. The laptop agent carries the extension's number (since 1.2.0);
     # the hub has none of its own.
@@ -135,19 +153,30 @@ APPS = (
         version=(("Phone", "0.2.4"), ("Laptop", "1.2.3"), ("Browser", "1.2.3"))),
     App("xrnkey", "focus",
         ("Phone", "Laptop", "Server"), "xrnkey", True, "apps/xrnkey.svg", package="com.xern.xrnkey",
-        kept_by="xrnhub", version=(("Phone", "0.15.1"), ("Laptop", "1.4.0"))),
+        kept_by="xrnhub", version=(("Phone", "0.19.0"), ("Laptop", "1.5.0"))),
+    # A piano to play on, in place of Perfect Piano (23 Dec 2026). No network of its own: the hub's phone app
+    # installs its releases and carries its recordings here.
+    App("xrnpi", "play",
+        ("Phone", "Server"), "xrnpi", False, "apps/xrnpi.svg", package="com.xern.xrnpi",
+        kept_by="xrnhub", version="0.6.0"),
+    # YouTube Music (26 Dec 2026): forks of Limusic's two apps that follow its releases. Each updates
+    # itself from its own repo on GitHub, so nothing here hands them out.
+    App("xrnzic", "play",
+        ("Phone", "Laptop"), "xrnzic", True, "apps/xrnzic.svg", package="com.xern.xrnzic",
+        version="0.3.0",  # each has its own; one number while they are the same
+        repos=(("Phone", "xrnzic-android"), ("Laptop", "xrnzic"))),
     App("xrnsheet", "play",
-        ("Laptop",), "xrnsheet", True, "apps/xrnsheet.svg", version="0.5.1"),
+        ("Laptop",), "xrnsheet", True, "apps/xrnsheet.svg", version="0.5.2"),
     App("xrnins", "play",
         ("Server", "Telegram"), "xrnins", True, "apps/xrnins.svg", service="xrnins", holds="xrnins",
-        web="/xrnins/", version="1.3.0"),
+        web="/xrnins/", version="1.5.0"),
     App("xrnchips", "play",
-        ("Phone",), "xrnchips", True, "apps/xrnchips.svg", package="com.xern.xrnchips", version="0.6.1"),
+        ("Phone",), "xrnchips", True, "apps/xrnchips.svg", package="com.xern.xrnchips", version="0.7.0"),
     App("xrnlatro", "play",
         ("Laptop",), "xrnlatro", False, "apps/xrnlatro.svg", version="0.3.0"),
     App("xrnhub", "server",
         ("Server", "Phone", "Laptop"), "xrnhub", False, "icon.svg", service="xrnhub", package="com.xern.xrnhub",
-        version="1.6.0"),
+        version=(("Phone", "1.14.0"), ("Laptop", "1.11.0"))),
     # Notes and laptop scripts, numbered nowhere.
     App("home-server", "server",
         ("Laptop",), "home-server", False, "apps/home-server.svg"),
@@ -179,7 +208,7 @@ def catalogue_row(app):
     return {
         "name": app.name, "group": app.group, "runs": list(app.runs), "repo": app.repo,
         "repoUrl": GITHUB + app.repo, "repos": repos_of(app), "public": app.public, "logo": app.logo,
-        "service": app.service, "server": server_of(app), "package": app.package,
+        "service": app.service, "server": server_of(app), "package": app.package, "oldPackage": app.old_package,
         "web": app.web, "versions": versions_of(app),
     }
 
@@ -228,7 +257,7 @@ class Releases:
 
     def of(self, folder):
         """[{kind, version, code?}]: the phone app's release, then the extension's."""
-        return self.at(os.path.join(self.home, folder, "data", "update"))
+        return self.at(os.path.join(home_folder(self.home, folder), "data", "update"))
 
     def at(self, top):
         """What one update/ folder hands out."""
@@ -287,8 +316,8 @@ def written(src, name):
         "xrnmail": ("state.json",),  # the settings both of xrnmail's devices share; no mail is here
         "xrnmark": ("bookmarks.json", "tabs.json", "sent.json"),  # bookmarks and tabs, never history
         "xrndrop": ("feed.json",),  # its counter, which moves with every drop and ring
-        "xrndocs": ("docs.sqlite", "docs.sqlite-wal"),  # ciphertext: only its times are read
-        "xrncards": ("cards.sqlite", "cards.sqlite-wal"),
+        "xrndoc": ("docs.sqlite", "docs.sqlite-wal"),  # ciphertext: only its times are read
+        "xrnlrn": ("cards.sqlite", "cards.sqlite-wal"),
     }.get(name)
     if files:
         return newest(*(stamp(src.path(name, f)) for f in files))
@@ -386,8 +415,8 @@ def laptop_version(log, user, name):
 
 def last_in(app, log, user, src):
     """When [app] last wrote here for [user], in whole seconds, or None: the newest of its own files'
-    times, the newest event it sent the hub, for xrnfit the newest health record, and for xrnkey the
-    last change to its words."""
+    times, the newest event it sent the hub, for xrnfit the newest health record, for xrnkey the
+    last change to its words, and for xrnpi the last change to its recordings."""
     reported = None
     if APP_NAME.fullmatch(app.name):
         last = log.latest(user, app.name)
@@ -398,6 +427,8 @@ def last_in(app, log, user, src):
         received = received / 1000 if received else None
     elif app.name == "xrnkey":
         received = keyboard.last_written(log.db(user))
+    elif app.name == "xrnpi":
+        received = piano.last_written(log.db(user))
     return newest(written(src, app.name), reported, received)
 
 

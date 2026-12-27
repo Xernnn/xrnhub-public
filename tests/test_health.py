@@ -3,8 +3,10 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 from datetime import date
 
 from support import USER, ms
@@ -590,9 +592,6 @@ class Indexes(Store):
         db.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class Exporting(Store):
     """`health export` and the Data page's download: the only copy of the history, written out whole."""
@@ -747,3 +746,178 @@ class ExportCommand(Store):
             done = self.run_cli(*args)
             self.assertNotEqual(done.returncode, 0, args)
         self.assertFalse([n for n in os.listdir(self.folder) if n.startswith("health-")])
+
+
+class Goals(Store):
+    def test_a_goal_is_kept_and_replaced(self):
+        self.assertEqual(health.goals(self.db), {})
+        self.assertEqual(health.set_goals(self.log, USER, {"steps": 10000}, now_ms=NOW), {"steps": 10000})
+        self.assertEqual(health.set_goals(self.log, USER, {"steps": 8000}, now_ms=NOW + 1), {"steps": 8000})
+        self.assertEqual(health.goals(self.db), {"steps": 8000})
+
+    def test_a_bad_goal_keeps_nothing(self):
+        for bad in ({"steps": 999}, {"steps": 100_001}, {"steps": 1e4}, {"steps": None}, {"weight": 70}, {}, "steps", None):
+            with self.assertRaises(health.BadHealth, msg=repr(bad)):
+                health.set_goals(self.log, USER, bad, now_ms=NOW)
+        self.assertEqual(health.goals(self.db), {})
+
+
+class Live(Store):
+    """The watch's own count of a day's steps so far, which xrnfit reads every few minutes: the watch
+    lists the day's file only after midnight, so until then the records are the phone's alone."""
+
+    def live(self, day, count, at=NOW, now_ms=NOW):
+        return health.set_live(self.log, USER, {"day": day, "steps": count, "at": at}, now_ms=now_ms)
+
+    def kept(self):
+        return self.db.execute("SELECT day, steps, at FROM health_live ORDER BY day").fetchall()
+
+    def test_the_highest_count_a_day_is_kept_and_a_lower_one_changes_nothing(self):
+        self.assertEqual(self.live("2026-03-10", 4200, at=NOW - 600_000), 4200)
+        self.assertEqual(self.live("2026-03-10", 3100, at=NOW - 300_000), 4200)  # sent late
+        self.assertEqual(self.live("2026-03-10", 4200, at=NOW), 4200)  # sent again
+        self.assertEqual(self.kept(), [("2026-03-10", 4200, NOW - 600_000)])
+        self.assertEqual(self.live("2026-03-10", 5600, at=NOW), 5600)
+        self.assertEqual(self.live("2026-03-09", 8000, at=NOW - 3_600_000), 8000)  # a day of its own
+        self.assertEqual(self.kept(), [("2026-03-09", 8000, NOW - 3_600_000), ("2026-03-10", 5600, NOW)])
+
+    def test_a_bad_count_keeps_nothing(self):
+        good = {"day": "2026-03-10", "steps": 4200, "at": NOW}
+        for bad in (None, [], "4200", {}, {k: v for k, v in good.items() if k != "day"},
+                    {k: v for k, v in good.items() if k != "steps"}, {k: v for k, v in good.items() if k != "at"},
+                    {**good, "day": "2026-02-30"}, {**good, "day": "10/03/2026"}, {**good, "day": "20260310"},
+                    {**good, "day": 20260310}, {**good, "day": "2026-03-07"}, {**good, "day": "2026-03-13"},
+                    {**good, "steps": -1}, {**good, "steps": 100_001}, {**good, "steps": 4200.5}, {**good, "steps": 4200.0},
+                    {**good, "steps": True}, {**good, "steps": "4200"}, {**good, "steps": None},
+                    {**good, "at": "now"}, {**good, "at": 1.5}, {**good, "at": True}, {**good, "at": NOW + 2 * 86_400_000}):
+            with self.assertRaises(BadHealth, msg=repr(bad)):
+                health.set_live(self.log, USER, bad, now_ms=NOW)
+        self.assertEqual(self.kept(), [])
+        # Two days either way of the server's today, and from none to 100,000, are taken.
+        for day in ("2026-03-08", "2026-03-12"):
+            self.assertEqual(self.live(day, 0), 0)
+        self.assertEqual(self.live("2026-03-10", 100_000), 100_000)
+
+    def test_a_days_steps_are_the_watchs_count_when_its_records_have_fewer(self):
+        # All day the phone's 1,100 alone, and the watch says 4,200 so far.
+        self.put("phone", upsert=[steps("p1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 10), 800),
+                                  steps("p2", ms(2026, 3, 10, 12), ms(2026, 3, 10, 12, 5), 300)])
+        self.live("2026-03-10", 4200)
+        self.assertEqual(self.day("2026-03-10")["steps"], 4200)  # not 5,300: the same walking
+        self.assertEqual(daybook.body_view(self.db, date(2026, 3, 10))["steps"], 4200)  # Today's health card
+        self.assertEqual(self.day("2026-03-10")["distance"], None)  # steps alone
+
+    def test_a_days_steps_are_its_records_when_they_have_more(self):
+        # After midnight the watch's file is in, and counts a little more than its last count did.
+        self.put("xrnfit-watch", upsert=minutes("w", ms(2026, 3, 10, 9), 30, 150))
+        self.live("2026-03-10", 4200)
+        self.assertEqual(self.day("2026-03-10")["steps"], 4500)
+
+    def test_a_count_alone_makes_the_days_steps(self):
+        self.live("2026-03-10", 4200)
+        self.assertEqual(health.days(self.db, "2026-03-09", "2026-03-10"), {"2026-03-10": {**health.blank_day(), "steps": 4200}})
+
+    def test_the_buckets_are_the_records_alone(self):
+        # The count has no time of day to put it in.
+        self.put("phone", upsert=[steps("p1", ms(2026, 3, 10, 9), ms(2026, 3, 10, 9, 10), 800)])
+        before = health.step_buckets(self.db, "2026-03-10", "2026-03-10", 60)
+        self.live("2026-03-10", 4200)
+        self.assertEqual(health.step_buckets(self.db, "2026-03-10", "2026-03-10", 60), before)
+        self.assertEqual(before, [(ms(2026, 3, 10, 9), 800)])
+
+    def test_counts_more_than_14_days_old_go_when_a_new_one_comes(self):
+        self.live("2026-03-08", 6000)
+        self.live("2026-03-10", 4200)
+        later = ms(2026, 3, 24, 14)  # the 8th is 16 days back, the 10th 14
+        self.live("2026-03-24", 300, at=later, now_ms=later)
+        self.assertEqual([day for day, _, _ in self.kept()], ["2026-03-10", "2026-03-24"])
+        self.assertIsNone(self.day("2026-03-08"))
+
+
+class KeptDays(Store):
+    """days_of(): the summary of a range of days, worked out once until the health changes, one at a time."""
+
+    def setUp(self):
+        super().setUp()
+        self.worked = 0
+        real = health.days
+
+        def counting(db, lo, hi):
+            self.worked += 1
+            return real(db, lo, hi)
+
+        patcher = mock.patch.object(health, "days", side_effect=counting)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def steps_on_10th(self):
+        return health.days_of(self.log, USER, "2026-03-09", "2026-03-10")["2026-03-10"]["steps"]
+
+    def test_a_range_asked_again_is_not_worked_out_again(self):
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        self.assertEqual(self.steps_on_10th(), 120)
+        self.assertEqual(self.steps_on_10th(), 120)
+        self.assertEqual(self.worked, 1)
+
+    def test_new_steps_show_at_once(self):
+        # A summary kept from before a batch would hide the batch: each write and delete counts.
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        self.assertEqual(self.steps_on_10th(), 120)
+        self.put("xrnfit-watch", minutes("v", ms(2026, 3, 10, 11), 5, 10))
+        self.assertEqual(self.steps_on_10th(), 170)
+        health.delete_one(self.log, USER, {"source": "xrnfit-watch", "id": "v0"})
+        self.assertEqual(self.steps_on_10th(), 160)
+        self.assertEqual(self.worked, 3)
+
+    def test_the_watchs_count_shows_at_once_and_a_lower_one_works_nothing_out_again(self):
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        self.assertEqual(self.steps_on_10th(), 120)
+        health.set_live(self.log, USER, {"day": "2026-03-10", "steps": 900, "at": NOW}, now_ms=NOW)
+        self.assertEqual(self.steps_on_10th(), 900)
+        health.set_live(self.log, USER, {"day": "2026-03-10", "steps": 800, "at": NOW}, now_ms=NOW)
+        self.assertEqual(self.steps_on_10th(), 900)
+        self.assertEqual(self.worked, 2)
+
+    def test_what_a_caller_changes_in_a_summary_stays_with_it(self):
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        health.days_of(self.log, USER, "2026-03-09", "2026-03-10")["2026-03-10"]["steps"] = 0
+        self.assertEqual(self.steps_on_10th(), 120)
+
+    def test_another_hubs_folder_is_its_own(self):
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        self.assertEqual(self.steps_on_10th(), 120)
+        other = tempfile.mkdtemp(prefix="xrnhub-health-")
+        self.addCleanup(shutil.rmtree, other)
+        self.assertNotIn("2026-03-10", health.days_of(HubLog(other), USER, "2026-03-09", "2026-03-10"))
+
+    def test_the_same_range_asked_together_is_worked_out_once(self):
+        # xrnfit sends the same ranges together; three year-long ones at once took 15 to 17 s each on
+        # the server where one took half a second. The second waits for the first and takes its answer.
+        self.put("xrnfit-watch", minutes("w", ms(2026, 3, 10, 9), 10, 12))
+        real = health.days
+        started, release = threading.Event(), threading.Event()
+        overlapped = []
+
+        def slow(db, lo, hi):
+            if started.is_set():
+                overlapped.append(True)
+            started.set()
+            release.wait(5)
+            return real.side_effect(db, lo, hi)
+
+        found = []
+        with mock.patch.object(health, "days", side_effect=slow):
+            threads = [threading.Thread(target=lambda: found.append(self.steps_on_10th())) for _ in range(3)]
+            for t in threads:
+                t.start()
+            started.wait(5)
+            time.sleep(0.2)
+            release.set()
+            for t in threads:
+                t.join(5)
+        self.assertEqual(found, [120, 120, 120])
+        self.assertEqual(overlapped, [])
+        self.assertEqual(self.worked, 1)
+
+if __name__ == "__main__":
+    unittest.main()

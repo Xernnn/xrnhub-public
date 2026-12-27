@@ -18,6 +18,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.xern.xrnhub.MainActivity
 import com.xern.xrnhub.R
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -44,7 +45,23 @@ private const val RECOVERED_SHOWN_MS = 6 * 3_600_000L
 private const val BOOK = "alerts"
 private const val BOOK_KEY = "book"
 private const val TAG = "xrnhub"
+private const val OPEN_PLACE = "com.xern.xrnhub.OPEN/" // and a Place after it
 private const val WORDS_EVERY_MS = 6 * 3_600_000L // the keyboard's words, between visits to the app
+
+/** The app at [place]. Named outright, since a launcher's intent only brings an open app to the front, wherever it was. */
+internal fun wayTo(context: Context, place: String): Intent {
+    val intent = Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    // In the action, as an extra alone wouldn't keep two alerts' intents apart.
+    return if (place.isEmpty()) intent else intent.setAction(OPEN_PLACE + place)
+}
+
+/** The place a tapped alert's [intent] names, or null for any other way in. */
+fun placeIn(intent: Intent?): Place? {
+    // Opened again from the recent apps, an app that was closed is given the intent it was first started with.
+    if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+    return Place.of(intent.action?.takeIf { it.startsWith(OPEN_PLACE) }?.removePrefix(OPEN_PLACE))
+}
 
 /**
  * Keeps an eye on the server while the app is closed. Signing in starts it, signing out ends it.
@@ -177,6 +194,7 @@ class ServerCheck : JobService() {
         if (turn.book.misses == 0 && turn.book.heardAt == now) {
             // Nobody is watching: whatever goes wrong shows on the Apps page next time it's opened.
             val _ = runCatching { KeyboardWords(this).syncIfDue(hub, WORDS_EVERY_MS, now) }
+            val _ = runCatching { PianoTakes(this).syncIfDue(hub, WORDS_EVERY_MS, now) }
         }
         return turn.book.misses == 1
     }
@@ -220,7 +238,7 @@ class ServerCheck : JobService() {
             .setSmallIcon(R.drawable.ic_notify)
             .setColor(SLATE)
             .setContentTitle(alert.title)
-            .setContentIntent(openApp())
+            .setContentIntent(PendingIntent.getActivity(this, 0, wayTo(this, alert.place), PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setShowWhen(true)
         if (alert.text.isNotEmpty()) note.setContentText(alert.text)
@@ -232,11 +250,5 @@ class ServerCheck : JobService() {
             return
         }
         val _ = runCatching { notes.notify(alert.key, 1, note.build()) }
-    }
-
-    private fun openApp(): PendingIntent {
-        val intent = packageManager.getLaunchIntentForPackage(packageName)
-            ?: Intent()
-        return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 }

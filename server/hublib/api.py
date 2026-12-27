@@ -23,11 +23,10 @@ import os
 import re
 from datetime import date, datetime, time, timedelta
 
-from . import daybook, health, search
-from .daybook import (
-    base_currency, bill_base_cents, block_needs, block_view, habit_day, habit_done, habit_streak, number, round_half_up,
-)
+from . import daybook, health, search, weather, wx_notices, wx_radar, wx_sources
+from .daybook import bill_base_cents, block_needs, block_view, habit_day, habit_done, habit_streak, in_ledgers, is_on, ms_of, number
 from .sources import insta_db, insta_songs
+from .wallet import HOLDING_KINDS, Wallet, listed, text
 
 VERSION = 1
 MAX_CALENDAR_DAYS = 400  # repeating events are worked out for every day asked for
@@ -35,6 +34,7 @@ MAX_HEALTH_DAYS = 400
 MAX_HEART_DAYS = 7  # a sample a minute is 10,000 a week
 MAX_STEP_BUCKETS = 10_000  # a week by the minute, or 56 days by the half hour with room to spare
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+LEDGER_IDS = re.compile(r"\d{1,18}(?:,\d{1,18})*")
 # The days a range may name. Past either end the answers ran into what a clock can't do (year 1 has
 # no timestamp, 9999-12-31 has no next day) or worked out a repeating event for every day up to a
 # far year; well inside both is every day anyone has records for.
@@ -43,8 +43,8 @@ MARKS = {daybook.NO: "no", daybook.YES_AUTO: "auto", daybook.YES_MANUAL: "yes", 
 BILL_TYPES = {0: "expense", 1: "income", 2: "transfer"}
 CATEGORY_TYPES = {0: "expense", 1: "income"}
 ACCOUNT_KINDS = {0: "savings", 1: "credit"}
-CREDIT = 1
-RULE_EVENT_FIELDS = ("name", "target", "ms", "start")
+RULE_EVENT_KINDS = {"blocked", "unlock", "habit", "break", "bought", "rule", "would"}  # one newer than these is left out
+RULE_EVENT_FIELDS = ("name", "target", "ms", "start", "what")
 
 
 class BadRequest(ValueError):
@@ -128,10 +128,6 @@ def day_range(ask, today, back, ahead=0, most=None):
     return first, last
 
 
-def text(value, fallback=""):
-    return value if isinstance(value, str) else fallback
-
-
 def updated(*paths):
     """When the newest of a service's files last changed, or None if it has none."""
     stamps = []
@@ -153,6 +149,7 @@ def index(ask):
     wallet = src.wallet()
     rule = src.rule_state()
     loops = src.path("xrnloop", "loop.sqlite")
+    flash = src.cards_db()
     return {
         "version": VERSION,
         "user": ask.user,
@@ -171,6 +168,10 @@ def index(ask):
             "inventory": {
                 "from": "xrnhome", "items": len(src.inventory()), "updated": updated(src.path("xrnhome", "state.json")),
             },
+            "cards": {
+                "from": "xrnlrn", "cards": card_count(src.card_decks()[1]),
+                "updated": updated(flash, flash + "-wal"),
+            },
             "songs": {
                 "from": "xrnins", "songs": len(insta_songs(src.home)[0]) if ask.owner else 0,
                 "updated": updated(*insta_files(src.home)) if ask.owner else None,
@@ -187,11 +188,6 @@ def index(ask):
         },
         "endpoints": [{"path": p, "about": about, "params": params} for p, (_, about, params) in ROUTES.items()],
     }
-
-
-def listed(doc, key):
-    found = doc.get(key) if isinstance(doc, dict) else None
-    return [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
 
 
 def dicts(value):
@@ -295,120 +291,6 @@ def calendar(ask):
 # ---- money -------------------------------------------------------------------------------------
 
 
-def good_rate(value):
-    """A rate the sums can use: a stored rate that's zero, negative or not finite counts as 1, as a
-    missing one does in the app."""
-    rate = number(value, 1.0)
-    return rate if math.isfinite(rate) and rate > 0 else 1.0
-
-
-class Wallet:
-    """The wallet's records with names put in, and balances worked out as the app does
-    (Snapshot.kt's balance(), adjustmentsOf(), effectOn(), depositsInto() and depositsOutOf()). If one changes there,
-    change it here."""
-
-    def __init__(self, doc):
-        self.doc = doc
-        self.base = base_currency(doc)
-        self.rates = {r.get("code"): good_rate(r.get("rate")) for r in listed(doc, "rates")}
-        self.accounts = listed(doc, "accounts")
-        self.adjustments = [a for a in listed(doc, "adjustments")
-                            if isinstance(a.get("atMillis"), (int, float)) and not isinstance(a.get("atMillis"), bool)]
-        self.bills = [b for b in listed(doc, "bills") if isinstance(b.get("atMillis"), (int, float))]
-        self.categories = {c.get("id"): c for c in listed(doc, "categories")}
-        self.account_names = {a.get("id"): text(a.get("name")) for a in self.accounts}
-        self.ledger_names = {x.get("id"): text(x.get("name")) for x in listed(doc, "ledgers")}
-        tag_names = {t.get("id"): text(t.get("name")) for t in listed(doc, "tags")}
-        self.tags = {}
-        for bt in listed(doc, "billTags"):
-            if bt.get("tagId") in tag_names:
-                self.tags.setdefault(bt.get("billId"), []).append(tag_names[bt["tagId"]])
-
-    def rate(self, code):
-        return 1.0 if code == self.base else self.rates.get(code, 1.0)
-
-    def category(self, cid):
-        """(name, its parent's name) for a category id."""
-        c = self.categories.get(cid)
-        if not c:
-            return None, None
-        parent = self.categories.get(c.get("parentId"))
-        return text(c.get("name")), text(parent.get("name")) if parent else None
-
-    def in_account_currency(self, bill, account, cents):
-        if bill.get("currency") == account.get("currency"):
-            return cents
-        return round_half_up(round_half_up(cents * good_rate(bill.get("rate"))) * (1.0 / self.rate(account.get("currency"))))
-
-    def landed(self, bill, account):
-        if bill.get("currency") == account.get("currency"):
-            return number(bill.get("amountCents"))
-        fixed = bill.get("toAmountCents")
-        return fixed if isinstance(fixed, int) else self.in_account_currency(bill, account, number(bill.get("amountCents")))
-
-    def effect_on(self, bill, account):
-        aid, kind, total = account.get("id"), bill.get("type"), 0
-        if kind == 0 and bill.get("accountId") == aid:
-            total -= self.landed(bill, account)
-        elif kind == 1 and bill.get("accountId") == aid:
-            total += self.landed(bill, account)
-        elif kind == 2:
-            if bill.get("accountId") == aid:
-                cents = number(bill.get("amountCents")) + number(bill.get("feeCents"))
-                total -= self.in_account_currency(bill, account, cents)
-            if bill.get("toAccountId") == aid:
-                total += self.landed(bill, account)
-        return total
-
-    def plan_in_account(self, cents, plan, account):
-        """A plan's [cents] in [account]'s currency, at today's rates (Snapshot.inAccount)."""
-        if cents == 0 or plan.get("currency") == account.get("currency"):
-            return cents
-        return round_half_up(round_half_up(cents * self.rate(plan.get("currency"))) * (1.0 / self.rate(account.get("currency"))))
-
-    def deposits_into(self, account, after=None):
-        """What savings plans paid into [account]; with [after] (epoch ms), only what came after then."""
-        total = 0
-        deposits = listed(self.doc, "deposits")
-        for plan in listed(self.doc, "plans"):
-            if plan.get("accountId") != account.get("id"):
-                continue
-            cents = sum(number(d.get("amountCents")) for d in deposits if d.get("planId") == plan.get("id")
-                        and (after is None or number(d.get("atMillis")) > after))
-            total += self.plan_in_account(cents, plan, account)
-        return total
-
-    def deposits_out_of(self, account, after=None):
-        """What savings plan deposits took out of [account], the one each names as paid from
-        (fromAccountId), in its own currency; with [after], only what was taken after then. A deposit
-        from before deposits named one (no fromAccountId) took nothing out."""
-        total = 0
-        deposits = listed(self.doc, "deposits")
-        for plan in listed(self.doc, "plans"):
-            cents = sum(number(d.get("amountCents")) for d in deposits
-                        if d.get("planId") == plan.get("id") and d.get("fromAccountId") == account.get("id")
-                        and (after is None or number(d.get("atMillis")) > after))
-            total += self.plan_in_account(cents, plan, account)
-        return total
-
-    def latest_correction(self, account):
-        """The account's newest balance correction (the latest moment, then the highest id), or None."""
-        mine = [a for a in self.adjustments if a.get("accountId") == account.get("id")]
-        return max(mine, key=lambda a: (a["atMillis"], number(a.get("id")))) if mine else None
-
-    def balance(self, account):
-        """The opening balance and every bill and deposit, in or out, or, once the balance has been corrected in
-        the wallet, the latest correction and only what came after it. A bill at the very moment of
-        the correction was already in it."""
-        latest = self.latest_correction(account)
-        if latest is None:
-            return (number(account.get("openingCents")) + sum(self.effect_on(b, account) for b in self.bills)
-                    + self.deposits_into(account) - self.deposits_out_of(account))
-        at = latest["atMillis"]
-        return (number(latest.get("afterCents")) + sum(self.effect_on(b, account) for b in self.bills if b["atMillis"] > at)
-                + self.deposits_into(account, at) - self.deposits_out_of(account, at))
-
-
 def month_start_day(doc):
     settings = read_settings(doc)
     day = settings.get("startDay")
@@ -437,24 +319,46 @@ def epoch_day(value):
         return None
 
 
-@route("/api/v1/money", "accounts with balances, net worth, categories, budgets, repeating bills, savings plans")
+def balance_record(w, a, kind=None):
+    bal = w.balance(a)
+    found = {"id": a.get("id"), "name": text(a.get("name"))}
+    if kind is not None:
+        found["kind"] = kind
+    found.update({
+        "currency": text(a.get("currency"), w.base), "balanceCents": bal, "balanceBaseCents": w.in_base(bal, a.get("currency")),
+        "inNetWorth": bool(a.get("includeInTotal", True)), "archived": bool(a.get("archived")), "note": text(a.get("note")),
+    })
+    return found
+
+
+def holding_record(w, h, today):
+    v = w.holding_value(h, today)
+    cost = v["costCents"]
+    cost_base = w.in_base(cost, text(h.get("currency"), w.base)) if cost is not None else None
+    return {
+        "id": h.get("id"), "name": text(h.get("name")), "kind": HOLDING_KINDS.get(h.get("kind"), "other"),
+        "symbol": text(h.get("symbol")) or None, "units": v["units"], "price": v["price"], "priceDay": v["priceDay"],
+        "valuedOn": v["valuedOn"], "currency": v["currency"], "valueCents": v["valueCents"], "valueBaseCents": v["valueBaseCents"],
+        "costCents": cost, "gainBaseCents": v["valueBaseCents"] - cost_base if cost_base is not None else None,
+        "inNetWorth": bool(h.get("includeInTotal", True)), "archived": bool(h.get("archived")), "note": text(h.get("note")),
+    }
+
+
+def owed(people):
+    """What people owe you, and what you owe them (below 0), in the base currency: everyone not archived."""
+    kept = [p["balanceBaseCents"] for p in people if not p["archived"]]
+    return {"toYouCents": sum(c for c in kept if c > 0), "byYouCents": sum(c for c in kept if c < 0)}
+
+
+@route("/api/v1/money", "accounts, people and holdings with balances and values, net worth, categories, budgets, repeating bills, "
+       "savings plans")
 def money(ask):
     w = Wallet(ask.src.wallet())
-    accounts, assets, debts = [], 0, 0
-    for a in w.accounts:
-        bal = w.balance(a)
-        in_base = round_half_up(bal * w.rate(a.get("currency")))
-        if a.get("includeInTotal", True) and not a.get("archived"):
-            if a.get("kind") == CREDIT or in_base < 0:
-                debts += in_base
-            else:
-                assets += in_base
-        accounts.append({
-            "id": a.get("id"), "name": text(a.get("name")), "kind": ACCOUNT_KINDS.get(a.get("kind"), "savings"),
-            "currency": text(a.get("currency"), w.base), "balanceCents": bal, "balanceBaseCents": in_base,
-            "inNetWorth": bool(a.get("includeInTotal", True)), "archived": bool(a.get("archived")),
-            "note": text(a.get("note")),
-        })
+    today = ask.now.date()
+    accounts = [balance_record(w, a, ACCOUNT_KINDS.get(a.get("kind"), "savings")) for a in w.accounts]
+    people = [balance_record(w, p) for p in w.people]
+    holdings = [holding_record(w, h, today) for h in w.holdings]
+    worth = w.net_worth(today, every_bill=True)
     categories = []
     for c in w.categories.values():
         name, parent = w.category(c.get("id"))
@@ -464,6 +368,8 @@ def money(ask):
                 "amountCents": number(b.get("amountCents"))} for b in listed(w.doc, "budgets")]
     recurring = []
     for r in listed(w.doc, "recurring"):
+        if not w.in_use(r):
+            continue
         start = r.get("startEpochDay")
         recurring.append({
             "type": BILL_TYPES.get(r.get("type"), "expense"), "amountCents": number(r.get("amountCents")),
@@ -482,19 +388,57 @@ def money(ask):
     return {
         "currency": w.base,
         "monthStartsOn": month_start_day(w.doc),
-        "netWorth": {"assetsCents": assets, "debtsCents": debts, "netCents": assets + debts},
+        "netWorth": worth,
         "accounts": accounts,
+        "people": people,
+        "owed": owed(people),
+        "holdings": holdings,
         "categories": sorted(categories, key=lambda c: (c["type"], c["parent"] or c["name"], c["parent"] is not None, c["name"])),
         "budgets": budgets,
         "recurring": recurring,
         "savings": savings,
-        "ledgers": [{"id": k, "name": v} for k, v in w.ledger_names.items()],
+        "ledgers": [{"id": k, "name": text(x.get("name")), "archived": x.get("archived") is True}
+                    for k, x in {x.get("id"): x for x in w.ledgers}.items()],
         "rates": {code: rate for code, rate in w.rates.items() if isinstance(code, str)},
     }
 
 
+def split_of(w, bill, own, owes):
+    """A split bill's parts, each with its category, its amount in the bill's currency and your own part
+    of it in the base currency; and a shared bill's shares, what each person owes you for it. Neither
+    for a bill that has none."""
+    found = {}
+    parts = w.split.parts.get(bill.get("id"))
+    if parts:
+        mine = dict(own)
+        found["parts"] = [{
+            "categoryId": cid, "category": w.category(cid)[0], "parentCategory": w.category(cid)[1],
+            "amountCents": number(cents), "ownBaseCents": mine.get(cid, 0),
+        } for cid, cents in parts]
+    shares = w.split.shares.get(bill.get("id"))
+    if shares and bill.get("type") == 0 and bill.get("accountId") not in w.person_ids:
+        theirs = dict(owes)
+        found["shares"] = [{"personId": pid, "person": w.account_names.get(pid), "amountCents": number(cents),
+                            "baseCents": theirs.get(pid, 0)} for pid, cents in shares]
+    return found
+
+
+def ledgers_param(ask, w):
+    """The ledgers asked for by `ledger`, ids with commas between, or None when none were."""
+    found = ask.query("ledger", "")
+    if not found:
+        return None
+    if not LEDGER_IDS.fullmatch(found):
+        raise BadRequest("ledger must be ledger ids, as 1,3")
+    ids = {int(x) for x in found.split(",")}
+    if not ids <= set(w.ledger_names):
+        raise BadRequest("no such ledger")
+    return ids
+
+
 @route("/api/v1/money/transactions", "expenses, income and transfers in a range, with totals",
-       "from, to (default: the last 30 days); or id, for one transaction whenever it was")
+       "from, to (default: the last 30 days), ledger (default: every ledger not archived); or id, for one transaction "
+       "whenever it was")
 def transactions(ask):
     w = Wallet(ask.src.wallet())
     one = ask.query("id", "")
@@ -505,12 +449,18 @@ def transactions(ask):
     else:
         first, last = day_range(ask, ask.now.date(), back=29)
         lo, hi = ms_at(first), ms_at(last + timedelta(days=1))
-        bills = sorted((b for b in w.bills if lo <= b["atMillis"] < hi), key=lambda b: b["atMillis"])
+        # An archived ledger's bills only when that ledger is asked for, as the wallet's Reports and
+        # Search count one only once it is picked (xrnwal's docs/archived.md).
+        picked = ledgers_param(ask, w)
+        shown = w.in_use if picked is None else (lambda b: in_ledgers(b, picked))
+        bills = sorted((b for b in w.bills if lo <= b["atMillis"] < hi and shown(b)), key=lambda b: b["atMillis"])
     out, spent, earned = [], 0, 0
     for b in bills:
         kind = BILL_TYPES.get(b.get("type"), "unknown")
         category, parent = w.category(b.get("categoryId"))
         in_base = bill_base_cents(b)
+        own, owes = w.split.of(b)
+        own_base = sum(cents for _, cents in own)
         rec = {
             "id": b.get("id"), "at": moment(b["atMillis"]), "type": kind,
             "amountCents": number(b.get("amountCents")), "currency": text(b.get("currency"), w.base), "baseCents": in_base,
@@ -524,10 +474,13 @@ def transactions(ask):
             rec["feeCents"] = number(b.get("feeCents"))
         if isinstance(b.get("toAmountCents"), int):
             rec["toAmountCents"] = b["toAmountCents"]
+        if kind in ("expense", "income"):
+            rec["ownBaseCents"] = own_base
+            rec.update(split_of(w, b, own, owes))
         if kind == "expense":
-            spent += in_base
+            spent += own_base
         elif kind == "income":
-            earned += in_base
+            earned += own_base
         out.append(rec)
     return {"from": first.isoformat(), "to": last.isoformat(), "currency": w.base,
             "totals": {"expenseCents": spent, "incomeCents": earned}, "transactions": out}
@@ -540,10 +493,12 @@ def transactions(ask):
 def inventory(ask):
     out = []
     for item in ask.src.inventory():
+        use_by = daybook.use_by(item)
         out.append({
             "id": text(item.get("id")), "name": text(item.get("name")), "room": text(item.get("room")),
             "category": text(item.get("category")), "quantity": number(item.get("quantity")), "unit": text(item.get("unit")),
             "openedPercent": number(item.get("openedPercent"), None), "expires": text(item.get("expiryDate"), None),
+            "useBy": use_by.isoformat() if use_by else None,
             "onShoppingList": daybook.on_buy_list(item, ask.now.date()),
             "restocksItself": bool(item.get("recurring")), "note": text(item.get("note")),
             "created": text(item.get("createdAt"), None), "updated": text(item.get("updatedAt"), None),
@@ -555,6 +510,41 @@ def inventory(ask):
         })
     out.sort(key=lambda i: (i["room"], i["category"], i["name"].lower()))
     return {"items": out}
+
+
+# ---- cards ---------------------------------------------------------------------------------------
+
+
+@route("/api/v1/cards", "xrnlrn's decks: their cards, and what is left of today in each")
+def cards(ask):
+    # Each deck's figures count the decks under it, as xrnlrn shows them.
+    day, decks = ask.src.card_decks()
+    return {"day": day, "decks": decks}
+
+
+def card_count(decks):
+    """Every card once: a deck's count has those of the decks under it, so only the topmost are added up."""
+    names = {d["name"] for d in decks}
+    def under_another(name):
+        parts = name.split("::")
+        return any("::".join(parts[:n]) in names for n in range(1, len(parts)))
+    return sum(d["cards"] for d in decks if not under_another(d["name"]))
+
+
+@route("/api/v1/cards/days", "cards answered day by day, what was left, and whether the day was done",
+       "from, to (default: the last 30 days)")
+def card_days(ask):
+    first, last = day_range(ask, ask.now.date(), 29)
+    rounds = ask.src.card_rounds(first, last)
+    days = ask.src.card_days(first, last)
+    # A day with nothing but rounds or steps has no line of its own in xrnlrn.
+    alone = set(rounds) - {d["day"] for d in days}
+    none = dict.fromkeys(("answered", "new", "again", "ms", "dueLeft", "newLeft"), 0)
+    days = sorted(days + [{**none, "day": day, "done": False} for day in alone], key=lambda d: d["day"])
+    return {"from": first.isoformat(), "to": last.isoformat(), "cards": card_count(ask.src.card_decks()[1]), "days": [{
+        "day": d["day"], "answered": d["answered"], "new": d["new"], "again": d["again"], "minutes": round(d["ms"] / 60_000, 1),
+        "dueLeft": d["dueLeft"], "newLeft": d["newLeft"], "done": d["done"], "rounds": rounds.get(d["day"], 0),
+    } for d in days]}
 
 
 # ---- songs ---------------------------------------------------------------------------------------
@@ -598,11 +588,11 @@ def blocks(ask):
     for b in dicts(doc.get("blocks")):
         view = block_view(b, doc, ask.now)
         out.append({
-            "id": text(b.get("id")), "name": view["name"], "enabled": b.get("enabled") is not False,
+            "id": text(b.get("id")), "name": view["name"], "enabled": is_on(b, ms_of(ask.now)), "watching": view["watching"],
             "mode": text(b.get("mode"), "HABIT").lower(), "state": view["state"],
             "usedMs": view["usedMs"], "limitMs": view["limitMs"] or None,
             "opens": view["opens"], "opensLimit": view["opensLimit"] or None,
-            "until": moment(view["until"]) if view["until"] else None,
+            "until": moment(view["until"]) if view["until"] else None, "caps": view["caps"],
             "apps": strings(b.get("targetPackages")), "sites": strings(b.get("targetSites")),
             "exceptSites": strings(b.get("exceptSites")), "desktopApps": strings(b.get("targetDesktopApps")),
             "needs": [{**n, "habitName": names.get(n["habit"])} for n in block_needs(b, doc, found, entries, day)],
@@ -615,7 +605,7 @@ def strings(value):
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-@route("/api/v1/blocks/events", "what the devices logged: blocked opens, unlocks, habits done, breaks",
+@route("/api/v1/blocks/events", "what the devices logged: blocked opens, unlocks, habits done, breaks, changes to the rules",
        "from, to (default: the last 7 days; xrnrule keeps 120)")
 def block_events(ask):
     src = ask.src
@@ -624,9 +614,9 @@ def block_events(ask):
     names = {b.get("id"): text(b.get("name")) for b in dicts(src.rule_state().get("blocks"))}
     out = []
     for e in src.rule_events(lo):
-        if e["at"] >= hi:
+        if e["at"] >= hi or text(e.get("t")) not in RULE_EVENT_KINDS:
             continue
-        rec = {"at": moment(e["at"]), "type": text(e.get("t"), "unknown"), "device": text(e.get("d"), None)}
+        rec = {"at": moment(e["at"]), "type": e["t"], "device": text(e.get("d"), None)}
         if isinstance(e.get("block"), str):
             rec["blockId"] = e["block"]
             rec["block"] = names.get(e["block"])
@@ -728,7 +718,7 @@ def weighing(at, kg, impedance, source=None, body=None, rid=None):
 
 
 @route("/api/v1/health", "today's steps, distance and active energy, last night's sleep, heart rate, the latest "
-       "weight, SpO2 and stress, "
+       "weight, SpO2 and stress, the goals xrnfit keeps, "
        "and how much is kept")
 def health_now(ask):
     db = ask.log.db(ask.user)
@@ -758,6 +748,7 @@ def health_now(ask):
         "spo2": {"at": moment(spo2[0]), "percent": health.whole(spo2[1])} if spo2 else None,
         "stress": {"at": moment(stress[0]), "level": health.whole(stress[1])} if stress else None,
         "held": health.held(db),
+        "goals": health.goals(db),
     }
 
 
@@ -765,7 +756,7 @@ def health_now(ask):
        f"from, to (default: the last 30 days; at most {MAX_HEALTH_DAYS} days)")
 def health_days(ask):
     first, last = day_range(ask, ask.now.date(), back=29, most=MAX_HEALTH_DAYS)
-    found = health.days(ask.log.db(ask.user), first.isoformat(), last.isoformat())
+    found = health.days_of(ask.log, ask.user, first.isoformat(), last.isoformat())
     out = []
     day = first
     while day <= last:
@@ -839,3 +830,105 @@ def health_weight(ask):
     first, last = day_range(ask, ask.now.date(), back=364)
     found = health.weighings(ask.log.db(ask.user), first.isoformat(), last.isoformat())
     return {"from": first.isoformat(), "to": last.isoformat(), "weighings": [weighing(*w) for w in found]}
+
+
+# ---- exchange rates ----------------------------------------------------------------------------
+
+
+@route("/api/v1/rates", "the newest day's exchange rates, how much of each currency one US dollar buys "
+       "(xrnwal's server fetches them once a day; day null before the first)")
+def rates(ask):
+    found = ask.src.exchange_rates()
+    if found is None:
+        return {"day": None, "source": None, "usd": {}}
+    usd = {code: rate for code, rate in found["usd"].items()
+           if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0}
+    return {"day": found["date"], "source": found["source"], "usd": usd}
+
+
+# ---- weather -----------------------------------------------------------------------------------
+
+
+@route("/api/v1/weather", "the weather now, by the hour for a day and by the day for a week, at the watch's place "
+       "(place null before one is picked, now null when no source can be reached)")
+def weather_now(ask):
+    where = weather.place(ask.log.db(ask.user))
+    if where is None:
+        return {"place": None}
+    try:
+        found = weather.FORECASTS.short(where)
+    except weather.Unreached:
+        found = {"fetched": None, "timezone": None, "now": None, "hours": [], "days": [], "source": weather.SOURCE}
+    return {"place": where, **found}
+
+
+@route("/api/v1/forecast", "every place kept: now, 48 hours, 14 days, the air, the warnings in force and its radar; "
+       "and the notices to show")
+def forecast(ask):
+    db = ask.log.db(ask.user)
+    kept, watch = weather.places(db), weather.place(db)
+    weather.FORECASTS.refresh([where for where in kept["places"] if not weather.FORECASTS.ready(where)])
+    found = []
+    for where in kept["places"]:
+        try:
+            found.append(weather.FORECASTS.weather(where))
+        except weather.Unreached:
+            found.append({"id": weather.key_of(where), **where, "fetched": None, "now": None, "hours": [], "days": [],
+                          "warnings": []})
+    return {"version": kept["version"], "watch": weather.key_of(watch) if watch else None, "places": found,
+            "settings": kept["notices"], "notices": wx_notices.waiting(db, weather.FORECASTS.clock())}
+
+
+@route("/api/v1/forecast/detail", "one place kept, in columns: every hour of the fortnight, the air's hours and what each "
+       "model says by itself (hours null when no source can be reached)", "place (its id)")
+def forecast_detail(ask):
+    wanted = ask.query("place", "")
+    where = next((w for w in weather.places(ask.log.db(ask.user))["places"] if weather.key_of(w) == wanted), None)
+    if where is None:
+        raise BadRequest("place must be the id of one kept")
+    try:
+        return weather.FORECASTS.detail(where)
+    except weather.Unreached:
+        return {"id": wanted, "timezone": None, "fetched": None, "hours": None, "air": None, "models": []}
+
+
+@route("/api/v1/weather/places", "places named like the words, for picking the weather's (from Open-Meteo; "
+       "places null when it can't be reached)", f"q (2 to {weather.MAX_QUERY} characters)")
+def weather_places(ask):
+    query = weather.query_of(ask.query("q", ""))
+    if query is None:
+        raise BadRequest(f"q must be 2 to {weather.MAX_QUERY} characters")
+    try:
+        return {"places": weather.FORECASTS.search(query)}
+    except weather.Unreached:
+        return {"places": None}
+
+
+@route("/api/v1/weather/scores", "how near each source's forecasts came over the last 30 days, at the nearest station "
+       "to each place kept")
+def weather_scores(ask):
+    scores = weather.FORECASTS.scores
+    names = {"blend": "Blend", "bom": weather.BUREAU, **wx_sources.MODEL_NAMES}
+    return {"names": names, "places": [
+        {"id": weather.key_of(where), "name": where["name"], **scores.table(weather.key_of(where), ask.now.date().isoformat())}
+        for where in (weather.places(ask.log.db(ask.user))["places"] if scores else [])]}
+
+
+@route("/api/v1/radar", "the last hour of rain radar nearest a place, as the names of its pictures and map layers, "
+       "each at /api/v1/radar/<name> (frames null when it can't be reached)", "lat, lon, km (64, 128 or 256; 128)")
+def radar(ask):
+    try:
+        lat, lon = weather.coordinate(float(ask.query("lat", "")), 90), weather.coordinate(float(ask.query("lon", "")), 180)
+    except ValueError:
+        lat = lon = None
+    size = {str(km): size for size, km in wx_sources.RADAR_KM.items()}.get(ask.query("km", "128"))
+    if lat is None or lon is None or size is None:
+        raise BadRequest("lat and lon must be a place's, and km 64, 128 or 256")
+    near = weather.FORECASTS.atlas.radar(lat, lon)
+    if near is None:
+        return {"id": None, "frames": []}
+    towns = weather.FORECASTS.atlas.towns(near["lat"], near["lon"], wx_sources.RADAR_KM[size])
+    try:
+        return {**wx_radar.RADAR.doc(near, size), "towns": towns}
+    except weather.Unreached:
+        return {**near, "km": wx_sources.RADAR_KM[size], "layers": [], "frames": None, "towns": towns}

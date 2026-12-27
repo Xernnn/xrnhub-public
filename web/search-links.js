@@ -8,21 +8,21 @@ const ALBUM = /^[0-9a-f]{32}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?$/;
 const UID = /^[^\x00-\x1f\x7f]{1,255}$/;
-const SHEETS = ["bill", "account", "plan"];
+// The wallet's own ids, which its page reads as numbers.
+const WALLET_ID = /^[0-9]{1,15}$/;
 export const MAX_QUERY = 200;
 
 const part = (value) => encodeURIComponent(value);
 const fits = (pattern, value) => typeof value === "string" && pattern.test(value);
 const words = (value) => typeof value === "string" && value.trim() !== "" && value.length <= 1000;
 
-/** The address of a search in this page, with a bill's, account's or savings plan's sheet over it. */
-export const searchHash = (q, sheet) =>
-  `#search${q || sheet ? `/${part(q)}` : ""}${sheet ? `/${sheet.kind}/${part(sheet.id)}` : ""}`;
+/** The address of a search in this page. */
+export const searchHash = (q) => `#search${q ? `/${part(q)}` : ""}`;
 
-/** {q, sheet} of this page's address, read back; what isn't one is an empty search. */
+/** {q} of this page's address, read back; what isn't one is an empty search. */
 export function readHash(hash) {
-  const [tab, q = "", kind, id] = hash.replace(/^#/, "").split("/");
-  if (tab !== "search") return { q: "", sheet: null };
+  const [tab, q = ""] = hash.replace(/^#/, "").split("/");
+  if (tab !== "search") return { q: "" };
   const text = (value) => {
     try {
       return decodeURIComponent(value ?? "");
@@ -30,8 +30,7 @@ export function readHash(hash) {
       return "";
     }
   };
-  const named = text(id);
-  return { q: text(q).slice(0, MAX_QUERY), sheet: SHEETS.includes(kind) && ID.test(named) ? { kind, id: named } : null };
+  return { q: text(q).slice(0, MAX_QUERY) };
 }
 
 function webAddress(url) {
@@ -57,18 +56,20 @@ const TABLE = {
   "xrnmail thread": (o) => fits(UID, o.account) && fits(UID, o.thread) && `xrnmail://thread/${part(o.account)}/${part(o.thread)}`,
   "xrnins song": (o) => fits(NUMBER, o.id) && `/xrnins/#song/${o.id}`,
   "xrnins page": () => "/xrnins/",
+  "xrnlrn page": () => "/xrnlrn/",
+  "xrnrule page": () => "/xrnrule/",
+  "xrnwal bill": (o) => fits(WALLET_ID, o.id) && `/xrnwal/#/bill/${o.id}`,
+  "xrnwal account": (o) => fits(WALLET_ID, o.id) && `/xrnwal/#/accounts/${o.id}`,
+  "xrnwal plan": (o) => fits(WALLET_ID, o.id) && `/xrnwal/#/savings/${o.id}`,
 };
 
 /** {href, outside} for a result's `open`, or null. `outside` is a page of someone else's, which opens
- * beside this one. xrnwal has no page, so its things open over the search for [q]. */
-export function linkFor(open, q) {
+ * beside this one. */
+export function linkFor(open) {
   if (!open || typeof open !== "object") return null;
   if (open.app === "web") {
     const href = open.verb === "open" ? webAddress(open.url) : null;
     return href && { href, outside: true };
-  }
-  if (open.app === "xrnwal") {
-    return SHEETS.includes(open.verb) && fits(ID, open.id) ? { href: searchHash(q, { kind: open.verb, id: open.id }), outside: false } : null;
   }
   const key = `${open.app} ${open.verb}`;
   try {

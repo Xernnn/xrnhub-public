@@ -5,12 +5,12 @@ import android.os.Parcel
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.xern.xrnhub.data.Findings
 import com.xern.xrnhub.data.Opens
 import com.xern.xrnhub.data.SearchAnswer
 import com.xern.xrnhub.data.SearchGroup
 import com.xern.xrnhub.data.SearchResult
 import com.xern.xrnhub.data.Unreachable
-import com.xern.xrnhub.ui.Findings
 import com.xern.xrnhub.ui.HubTheme
 import com.xern.xrnhub.ui.SearchContent
 import com.xern.xrnhub.ui.searchFailed
@@ -25,22 +25,22 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
-/** The Search tab keeps what's typed and found to itself. */
+/** A bundle as it's written down, its text readable. */
+internal fun written(state: Bundle): String {
+    val parcel = Parcel.obtain()
+    try {
+        parcel.writeBundle(state)
+        val bytes = parcel.marshall()
+        return String(bytes, Charsets.UTF_16LE) + String(bytes, Charsets.UTF_8)
+    } finally {
+        parcel.recycle()
+    }
+}
+
+/** The Search page keeps what's typed and found to itself. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class, qualifiers = "w393dp-h873dp-xxhdpi")
 class SearchPageTest {
-    /** A bundle as it's written down, its text readable. */
-    private fun written(state: Bundle): String {
-        val parcel = Parcel.obtain()
-        try {
-            parcel.writeBundle(state)
-            val bytes = parcel.marshall()
-            return String(bytes, Charsets.UTF_16LE) + String(bytes, Charsets.UTF_8)
-        } finally {
-            parcel.recycle()
-        }
-    }
-
     // Android writes an activity's saved state where it keeps its own, for a process that ends.
     @Test fun nothing_typed_or_found_is_in_the_saved_state() {
         val rows = (1..40).map { SearchResult("money", "bill-$it", "Dentist $it", "Health", score = 900, open = Opens("xrnwal", "bill", id = "$it")) }
@@ -48,7 +48,7 @@ class SearchPageTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             val _ = rememberSaveable { "kept on purpose" }
-            HubTheme { SearchContent("dentist", {}, found, opens = { true }, open = {}, showRest = {}) }
+            HubTheme { SearchContent("dentist", {}, found, close = {}, opens = { true }, open = {}, showRest = {}, focus = true) }
         }
         ShadowLooper.idleMainLooper()
         val saved = written(Bundle().also(controller::saveInstanceState)).lowercase()

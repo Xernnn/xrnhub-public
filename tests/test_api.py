@@ -6,21 +6,23 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest import mock
 
 import bcrypt
 
 import support
-from support import USER, habit, ics, make_calendar, make_home, make_insta, make_loops, make_rule, make_wallet, ms
+from support import USER, habit, ics, make_calendar, make_cards, make_home, make_insta, make_loops, make_rule, make_wallet, ms, write_json
 
 import xrnhub
 from hublib import api, daybook, health, login, tokens
 from hublib.log import HubLog
 from hublib.sources import Sources
+from hublib.wallet import WORTH_KINDS
 
 NOW = datetime(2026, 3, 10, 14, 0)
 PW = "correct horse"
@@ -185,7 +187,10 @@ class Money(Folder):
         # What landed in VND was fixed when it was saved, so a new rate doesn't move it.
         self.assertEqual(by["Dong"]["balanceCents"], 170000000)
         self.assertEqual(by["Dong"]["balanceBaseCents"], 10200)
-        self.assertEqual(doc["netWorth"], {"assetsCents": 50200 + 10200, "debtsCents": -550, "netCents": 50200 + 10200 - 550})
+        net = 50200 + 10200 - 550
+        self.assertEqual(doc["netWorth"], {"assetsCents": 50200 + 10200, "debtsCents": -550, "netCents": net,
+                                           "byKind": {**dict.fromkeys(WORTH_KINDS, 0), "accounts": net}})
+        self.assertEqual((doc["people"], doc["holdings"], doc["owed"]), ([], [], {"toYouCents": 0, "byYouCents": 0}))
         self.assertEqual((doc["currency"], doc["monthStartsOn"]), ("AUD", 15))
         self.assertEqual([(b["category"], b["amountCents"]) for b in doc["budgets"]], [(None, 100000), ("Coffee", 3000)])
         coffee = next(c for c in doc["categories"] if c["name"] == "Coffee")
@@ -276,6 +281,159 @@ class Money(Folder):
         doc = get("/api/v1/money", self.src())
         self.assertEqual((doc["accounts"], doc["netWorth"]["netCents"]), ([], 0))
         self.assertEqual(get("/api/v1/money/transactions", self.src())["transactions"], [])
+
+    def with_an_archived_ledger(self):
+        """The wallet above with an old ledger, archived (copy version 5), holding a repeating bill
+        of 9 March and a coffee of the same day."""
+        self.wallet(
+            version=5,
+            ledgers=[{"id": 1, "name": "Daily", "archived": False}, {"id": 2, "name": "2019", "archived": True}],
+            recurring=[{"id": 7, "ledgerId": 1, "type": 0, "categoryId": 10, "accountId": 1, "amountCents": 2000, "currency": "AUD",
+                        "startEpochDay": 20458, "repeatKind": "MONTHLY", "repeatValue": 5, "times": 0, "generated": 3},
+                       {"id": 8, "ledgerId": 2, "type": 0, "categoryId": 10, "accountId": 4, "amountCents": 900, "currency": "AUD",
+                        "note": "Old gym", "startEpochDay": 20458, "repeatKind": "MONTHLY", "repeatValue": 9, "times": 0}])
+        path = os.path.join(self.home, "xrnwal-sync", "data", "users", USER, "state.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["data"]["bills"] += [
+            {"id": 5, "ledgerId": 2, "type": 0, "categoryId": 10, "accountId": 4, "amountCents": 900, "currency": "AUD",
+             "rate": 1.0, "atMillis": ms(2026, 3, 9, 7), "recurringId": 8},
+            {"id": 6, "ledgerId": 2, "type": 0, "categoryId": 11, "accountId": 2, "amountCents": 450, "currency": "AUD",
+             "rate": 1.0, "note": "flat white", "atMillis": ms(2026, 3, 9, 9)},
+        ]
+        support.write_json(path, doc)
+
+    def test_an_archived_ledgers_transactions_are_left_out(self):
+        # xrnloop's server ticks a habit off this list, reading only `at` and `repeating`: the old
+        # ledger's repeating bill must not tick it.
+        self.with_an_archived_ledger()
+        doc = get("/api/v1/money/transactions", self.src())
+        self.assertEqual([(t["id"], t["repeating"]) for t in doc["transactions"]], [(1, False), (2, False), (3, False)])
+        self.assertEqual(doc["totals"], {"expenseCents": 550, "incomeCents": 50000})
+
+    def test_a_ledger_asked_for_is_listed_archived_or_not(self):
+        self.with_an_archived_ledger()
+        old = get("/api/v1/money/transactions", self.src(), ledger="2")
+        self.assertEqual([(t["id"], t["ledger"], t["repeating"]) for t in old["transactions"]], [(5, "2019", True), (6, "2019", False)])
+        self.assertEqual(old["totals"], {"expenseCents": 1350, "incomeCents": 0})
+        both = get("/api/v1/money/transactions", self.src(), ledger="1,2")
+        self.assertEqual([t["id"] for t in both["transactions"]], [1, 5, 2, 6, 3])
+        self.assertEqual([t["id"] for t in get("/api/v1/money/transactions", self.src(), ledger="1")["transactions"]], [1, 2, 3])
+        # One bill asked for by its id is there whatever its ledger, as the wallet still opens it.
+        self.assertEqual([t["id"] for t in get("/api/v1/money/transactions", self.src(), id="6")["transactions"]], [6])
+        for bad in ("x", "1,", ",1", "1;2", "-1", "1.0", "1, 2"):
+            with self.subTest(ledger=bad), self.assertRaises(api.BadRequest):
+                get("/api/v1/money/transactions", self.src(), ledger=bad)
+        with self.assertRaises(api.BadRequest) as caught:
+            get("/api/v1/money/transactions", self.src(), ledger="1,9")
+        self.assertEqual(str(caught.exception), "no such ledger")
+
+    def test_ledgers_say_whether_they_are_archived_and_an_archived_ones_repeating_bills_are_not_listed(self):
+        self.with_an_archived_ledger()
+        doc = get("/api/v1/money", self.src())
+        self.assertEqual(doc["ledgers"], [{"id": 1, "name": "Daily", "archived": False}, {"id": 2, "name": "2019", "archived": True}])
+        self.assertEqual([(r["amountCents"], r["note"]) for r in doc["recurring"]], [(2000, "")])
+        # Its bills still left their accounts: the archived account Old, opened at 5.00, and Card.
+        by = {a["name"]: a["balanceCents"] for a in doc["accounts"]}
+        self.assertEqual((by["Old"], by["Card"]), (500 - 900, -550 - 450))
+
+    def test_a_ledger_from_before_copy_version_5_is_in_use(self):
+        self.wallet(ledgers=[{"id": 1, "name": "Daily"}])
+        self.assertEqual(get("/api/v1/money", self.src())["ledgers"], [{"id": 1, "name": "Daily", "archived": False}])
+
+
+class Rates(Folder):
+    def keep(self, day, usd, **over):
+        write_json(os.path.join(self.home, "xrnwal-sync", "data", "rates", f"{day}.json"),
+                   {"date": day, "source": "made-up", "usd": usd, **over})
+
+    def test_before_the_first_day_there_are_none(self):
+        self.assertEqual(get("/api/v1/rates", self.src()), {"day": None, "source": None, "usd": {}})
+
+    def test_the_newest_days_rates_against_the_dollar(self):
+        self.keep("2026-03-09", {"USD": 1.0, "AUD": 1.4})
+        self.keep("2026-03-10", {"USD": 1.0, "AUD": 1.5, "VND": 25000, "XXX": "no", "YYY": -1, "ZZZ": True})
+        write_json(os.path.join(self.home, "xrnwal-sync", "data", "rates", "notes.json"), {"usd": {"USD": 9}})
+        self.assertEqual(get("/api/v1/rates", self.src()),
+                         {"day": "2026-03-10", "source": "made-up", "usd": {"USD": 1.0, "AUD": 1.5, "VND": 25000}})
+
+    def test_a_day_that_cant_be_read_gives_way_to_the_one_before(self):
+        self.keep("2026-03-09", {"USD": 1.0, "AUD": 1.4})
+        with open(os.path.join(self.home, "xrnwal-sync", "data", "rates", "2026-03-10.json"), "w") as f:
+            f.write('{"date": "2026-03-10", "usd": {"US')
+        self.assertEqual(get("/api/v1/rates", self.src())["day"], "2026-03-09")
+
+
+class Cards(Folder):
+    DECKS = [("d2", "Languages::Japanese", "2026-03-10", 40, 5, 1, 12), ("d1", "Languages", "2026-03-10", 45, 5, 1, 14),
+             ("d3", "networks", "2026-03-10", 7, 0, 0, 0)]
+    DAYS = [("2026-02-08", 3, 0, 0, 9000, 0, 0, 1), ("2026-03-09", 31, 10, 4, 605000, 0, 0, 1), ("2026-03-10", 12, 2, 1, 90000, 14, 5, 0)]
+
+    def test_the_decks_and_what_is_left_of_today(self):
+        make_cards(self.home, self.DECKS, self.DAYS)
+        doc = get("/api/v1/cards", self.src())
+        self.assertEqual("2026-03-10", doc["day"])
+        self.assertEqual(["Languages", "Languages::Japanese", "networks"], [d["name"] for d in doc["decks"]])
+        self.assertEqual({"id": "d2", "name": "Languages::Japanese", "cards": 40, "new": 5, "learning": 1, "due": 12}, doc["decks"][1])
+        source = get("/api/v1", self.src())["sources"]["cards"]
+        self.assertEqual(("xrnlrn", 52), (source["from"], source["cards"]), "a deck's cards have those of the decks under it")
+        self.assertIsNotNone(source["updated"])
+
+    def test_the_days_in_a_range(self):
+        make_cards(self.home, self.DECKS, self.DAYS)
+        doc = get("/api/v1/cards/days", self.src())
+        self.assertEqual(("2026-02-09", "2026-03-10"), (doc["from"], doc["to"]))
+        self.assertEqual(52, doc["cards"])
+        self.assertEqual([
+            {"day": "2026-03-09", "answered": 31, "new": 10, "again": 4, "minutes": 10.1, "dueLeft": 0, "newLeft": 0, "done": True, "rounds": 0},
+            {"day": "2026-03-10", "answered": 12, "new": 2, "again": 1, "minutes": 1.5, "dueLeft": 14, "newLeft": 5, "done": False, "rounds": 0},
+        ], doc["days"])
+        older = get("/api/v1/cards/days", self.src(), **{"from": "2026-02-01", "to": "2026-02-28"})
+        self.assertEqual(["2026-02-08"], [d["day"] for d in older["days"]])
+
+    def test_steps_of_both_devices_are_rounds_also_on_a_day_without_a_card(self):
+        path = make_cards(self.home, self.DECKS, self.DAYS[1:] if self.DAYS[0][0] < "2026-03" else self.DAYS)
+        db = sqlite3.connect(path)
+        day = (date(2026, 3, 9) - date(1970, 1, 1)).days
+        db.execute("INSERT INTO records(kind, id, body) VALUES('settings', 'owner', ?)", (json.dumps({
+            "stepDaysPhone": [{str(day): 2, str(day + 2): 1, "x": 5}, 1], "stepDaysLaptop": [{str(day): 1}, 1], "stepLength": ["short", 1]}),))
+        db.commit()
+        db.close()
+        doc = get("/api/v1/cards/days", self.src(), **{"from": "2026-03-08", "to": "2026-03-11"})
+        self.assertEqual([("2026-03-09", 31, 3), ("2026-03-10", 12, 0), ("2026-03-11", 0, 1)], [(d["day"], d["answered"], d["rounds"]) for d in doc["days"]])
+
+    def test_practice_rounds_are_counted_on_their_day_apart_from_the_answers(self):
+        day = (date(2026, 3, 10) - date(1970, 1, 1)).days
+        make_cards(self.home, self.DECKS, self.DAYS, runs=[(day, None), (day, None), (day, 5), (day - 1, None), (day - 200, None)])
+        doc = get("/api/v1/cards/days", self.src())
+        self.assertEqual([("2026-03-09", 31, 1), ("2026-03-10", 12, 2)], [(d["day"], d["answered"], d["rounds"]) for d in doc["days"]],
+                         "a deleted one and one from another month are left out")
+
+    def test_no_cards_or_a_file_that_wont_open_is_empty_not_an_error(self):
+        empty = {"day": None, "decks": []}
+        self.assertEqual(empty, get("/api/v1/cards", self.src()))
+        self.assertEqual({"from": "xrnlrn", "cards": 0, "updated": None}, get("/api/v1", self.src())["sources"]["cards"])
+        path = make_cards(self.home)
+        self.assertEqual(empty, get("/api/v1/cards", self.src()))
+        with open(path, "wb") as f:
+            f.write(b"not a database" * 100)
+        self.assertEqual((empty, []), (get("/api/v1/cards", self.src()), get("/api/v1/cards/days", self.src())["days"]))
+
+    def test_the_old_folder_is_read_until_the_deploy_moves_it(self):
+        # xrnlrn was xrncards until 2026-12-16; its deploy moves ~/xrncards-sync to ~/xrnlrn-sync, before
+        # the hub's or after it.
+        make_cards(self.home, self.DECKS, self.DAYS, under="xrncards-sync")
+        self.assertEqual(["Languages", "Languages::Japanese", "networks"], [d["name"] for d in get("/api/v1/cards", self.src())["decks"]])
+        self.assertEqual(2, len(get("/api/v1/cards/days", self.src())["days"]))
+        source = get("/api/v1", self.src())["sources"]["cards"]
+        self.assertEqual((52, True), (source["cards"], source["updated"] is not None))
+        # Moved: the new folder wins.
+        make_cards(self.home, self.DECKS[2:], ())
+        self.assertEqual(["networks"], [d["name"] for d in get("/api/v1/cards", self.src())["decks"]])
+        self.assertEqual(7, get("/api/v1", self.src())["sources"]["cards"]["cards"])
+
+    def test_a_token_for_the_cards_reads_their_days_and_nothing_else(self):
+        self.assertEqual(["/api/v1/cards"], tokens.clean_paths(["cards"], api.ROUTES))
 
 
 class Inventory(Folder):
@@ -371,6 +529,29 @@ class Blocks(Folder):
         unlock = doc["events"][1]
         self.assertEqual((unlock["block"], unlock["device"], unlock["ms"]), ("Games", "laptop-1", 3600000))
         self.assertEqual(unlock["start"], datetime(2026, 3, 10, 7).astimezone().isoformat())
+
+    def test_changes_to_the_rules_and_what_a_watching_block_let_by(self):
+        at = ms(2026, 3, 10, 8)
+        make_rule(self.home, {"blocks": {"b1": {"id": "b1", "name": "Social"}}}, events=[
+            {"t": "rule", "at": at, "d": "phone-1", "block": "gone", "name": "Old games", "what": "delete"},
+            {"t": "would", "at": at + 1, "d": "phone-1", "block": "b1", "target": "example.com"},
+            {"t": "from a newer xrnrule", "at": at + 2, "d": "phone-1"}, {"t": ["blocked"], "at": at + 3}, {"at": at + 4},
+        ])
+        rule, would = get("/api/v1/blocks/events", self.src())["events"]
+        self.assertEqual((rule["type"], rule["what"], rule["block"], rule["name"]), ("rule", "delete", None, "Old games"))
+        self.assertEqual((would["type"], would["block"], would["target"]), ("would", "Social", "example.com"))
+
+    def test_a_blocks_caps_and_whether_it_only_watches(self):
+        make_rule(self.home, {"blocks": {
+            "b1": {"id": "b1", "name": "Social", "mode": "ALLOWANCE", "caps": [{"ms": 600000, "sites": ["example.com", 5]}]},
+            "b2": {"id": "b2", "name": "Video", "mode": "ALLOWANCE", "watchSinceWall": 1},
+            "b3": {"id": "b3", "name": "Work", "mode": "ALLOWANCE", "enabled": False, "offUntilWall": ms(2026, 3, 9)},
+        }, "allowance": {"b1": {"phone-1": {"ms": 600000, "dayStartWall": ms(2026, 3, 10), "targets": {"site:example.com": 600000}}}}}, events=[])
+        social, video, work = get("/api/v1/blocks", self.src())["blocks"]
+        self.assertEqual((social["state"], social["caps"]), ("open", [
+            {"apps": [], "desktopApps": [], "sites": ["example.com"], "usedMs": 600000, "limitMs": 600000, "shut": True}]))
+        self.assertEqual((video["state"], video["watching"], video["enabled"]), ("off", True, True))
+        self.assertEqual((work["state"], work["enabled"]), ("open", True), "its day to come back on has come")
 
 
 class ScreenTime(Folder):
@@ -516,6 +697,16 @@ class Health(Folder):
         self.assertEqual({k: doc[k] for k in ("steps", "sleep", "heartRate", "weight")},
                          {"steps": None, "sleep": None, "heartRate": None, "weight": None})
 
+    def test_the_same_days_asked_again_are_not_worked_out_again(self):
+        # xrnfit asks the same ranges again and again, a year at a time; with nothing new in between,
+        # the summary from the first answer serves (three year-long ones together took 15 to 17 s).
+        real, worked = health.days, []
+        with mock.patch.object(health, "days", side_effect=lambda *a: worked.append(a) or real(*a)):
+            first = get("/api/v1/health/days", self.src(), self.log, **{"from": "2026-03-08", "to": "2026-03-10"})
+            again = get("/api/v1/health/days", self.src(), self.log, **{"from": "2026-03-08", "to": "2026-03-10"})
+        self.assertEqual(again, first)
+        self.assertEqual(len(worked), 1)
+
     def test_days_list_every_day_in_the_range(self):
         doc = get("/api/v1/health/days", self.src(), self.log, **{"from": "2026-03-08", "to": "2026-03-10"})
         self.assertEqual([d["date"] for d in doc["days"]], ["2026-03-08", "2026-03-09", "2026-03-10"])
@@ -559,6 +750,20 @@ class Health(Folder):
         self.assertEqual(day["steps"], 6321)
         self.assertEqual(get("/api/v1/health/steps", self.src(), self.log)["buckets"],
                          [[ms(2026, 3, 10, 9), 4321], [ms(2026, 3, 10, 12), 2000]])
+
+    def test_the_watchs_own_count_raises_a_days_steps_and_never_adds_to_them(self):
+        live = lambda day, count: health.set_live(self.log, USER, {"day": day, "steps": count, "at": ms(2026, 3, 10, 13)},
+                                                  now_ms=ms(2026, 3, 10, 14))
+        live("2026-03-10", 7000)  # more than the 4,321 the records have
+        live("2026-03-09", 2500)  # a day with no records at all
+        live("2026-03-08", 5000)  # less than the 9,000 the records have
+        self.assertEqual(get("/api/v1/health", self.src(), self.log)["steps"], 7000)
+        days = get("/api/v1/health/days", self.src(), self.log, **{"from": "2026-03-08", "to": "2026-03-10"})["days"]
+        self.assertEqual([d["steps"] for d in days], [9000, 2500, 7000])
+        self.assertEqual(days[1]["distance"], None)
+        # The buckets are the records', with no time of day to put the rest in.
+        self.assertEqual(get("/api/v1/health/steps", self.src(), self.log)["buckets"], [[ms(2026, 3, 10, 9), 4321]])
+        self.assertEqual(get("/api/v1/health/steps", self.src(), self.log, **{"from": "2026-03-09", "to": "2026-03-09"})["buckets"], [])
 
     def test_days_default_to_the_last_30_and_stop_at_400(self):
         doc = get("/api/v1/health/days", self.src(), self.log)
@@ -838,7 +1043,12 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/events", bearer, {"events": [{"app": "x", "kind": "y", "at": 1}]})[0], 401)
         heavier = {"source": "gadgetbridge", "upsert": [{"id": "w", "kind": "weight", "start": ms(2026, 3, 10), "value": 200}]}
         self.assertEqual(self.call("POST", "/api/health", bearer, heavier)[0], 401)
-        self.assertEqual(self.call("GET", "/api/v1/health", bearer)[0], 200)
+        today = datetime.now()
+        count = {"day": today.date().isoformat(), "steps": 99_000, "at": int(today.timestamp() * 1000)}
+        self.assertEqual(self.call("POST", "/api/health/live", bearer, count)[0], 401)
+        status, out = self.call("GET", "/api/v1/health", bearer)
+        self.assertEqual(status, 200)
+        self.assertIsNone(json.loads(out)["steps"])
         self.assertEqual(self.call("POST", "/api/session", bearer)[0], 401)
 
     def test_a_token_outside_its_paths_is_refused_and_guessed_nothing(self):

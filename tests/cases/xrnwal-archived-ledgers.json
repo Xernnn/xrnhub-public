@@ -1,0 +1,351 @@
+{
+  "rule": [
+    "What an archived ledger (ledgers[].archived = true, copy version 5) leaves out, on the phone, the laptop page and xrnhub (docs/archived.md). Base amounts are amountCents x rate, rounded half away from zero, as everywhere else. The wallet holds only the tables these figures need: every other table is empty.",
+    "An archived ledger's bills and recurring rules count nowhere outside that ledger: not in Home's switcher or All ledgers, Reports and Search with no ledger picked, Calendar, Upcoming, budgets (inBudget or not), Analysis, subscriptions, tax, insights, suggestions, templates, notice drafts, or xrnhub's API lists, search, review, daybook and budget. Its rules record no bills.",
+    "Reports and Search with ledgers picked count exactly those ledgers, archived or not.",
+    "Account balances count every bill, whatever its ledger: archiving a ledger changes no balance.",
+    "The last ledger not archived can't be archived.",
+    "The default ledger (docs/default-ledger.md), which Home, Reports and Search open on and xrnhub counts, is the first ledger not archived by sort, then id: defaultLedger as the wallet is, once ledger 1 is archived, and once ledger 2's sort is set below ledger 1's (-1). As the wallet is, Home opens counting what picked [1] counts."
+  ],
+  "today": "2026-11-15",
+  "month": "2026-11",
+  "wallet": {
+    "version": 5,
+    "settings": "{\"baseCurrency\": \"AUD\"}",
+    "rates": [
+      {
+        "code": "VND",
+        "rate": 0.0001,
+        "sort": 0
+      }
+    ],
+    "ledgers": [
+      {
+        "id": 1,
+        "name": "Main",
+        "cover": 0,
+        "currency": "AUD",
+        "sort": 0,
+        "archived": false
+      },
+      {
+        "id": 2,
+        "name": "Trip",
+        "cover": 0,
+        "currency": "AUD",
+        "sort": 1,
+        "archived": false
+      },
+      {
+        "id": 3,
+        "name": "Old",
+        "cover": 0,
+        "currency": "VND",
+        "sort": 2,
+        "archived": true
+      }
+    ],
+    "accounts": [
+      {
+        "id": 1,
+        "name": "Everyday",
+        "kind": 0,
+        "currency": "AUD",
+        "openingCents": 0,
+        "includeInTotal": true,
+        "archived": false,
+        "sort": 0
+      },
+      {
+        "id": 2,
+        "name": "Old cash",
+        "kind": 0,
+        "currency": "VND",
+        "openingCents": 0,
+        "includeInTotal": false,
+        "archived": true,
+        "sort": 1
+      }
+    ],
+    "categories": [
+      {
+        "id": 1,
+        "type": 0,
+        "name": "Food",
+        "icon": "🍜",
+        "parentId": null
+      },
+      {
+        "id": 2,
+        "type": 1,
+        "name": "Pay",
+        "icon": "💼",
+        "parentId": null
+      }
+    ],
+    "budgets": [
+      {
+        "id": 1,
+        "categoryId": null,
+        "amountCents": 50000
+      },
+      {
+        "id": 2,
+        "categoryId": 1,
+        "amountCents": 30000
+      }
+    ],
+    "recurring": [
+      {
+        "id": 201,
+        "ledgerId": 1,
+        "type": 0,
+        "categoryId": 1,
+        "accountId": 1,
+        "amountCents": 1500,
+        "currency": "AUD",
+        "note": "Gym",
+        "startEpochDay": 20777,
+        "repeatKind": "MONTHLY",
+        "repeatValue": 20,
+        "minuteOfDay": 480,
+        "times": 12
+      },
+      {
+        "id": 202,
+        "ledgerId": 3,
+        "type": 0,
+        "categoryId": 1,
+        "accountId": 2,
+        "amountCents": 9900000,
+        "currency": "VND",
+        "note": "Phone plan",
+        "startEpochDay": 20777,
+        "repeatKind": "MONTHLY",
+        "repeatValue": 20,
+        "minuteOfDay": 480,
+        "times": 12
+      }
+    ],
+    "bills": [
+      {
+        "id": 101,
+        "ledgerId": 1,
+        "type": 0,
+        "categoryId": 1,
+        "accountId": 1,
+        "toAccountId": null,
+        "amountCents": 2000,
+        "currency": "AUD",
+        "rate": 1.0,
+        "feeCents": 0,
+        "toAmountCents": null,
+        "note": "Pho",
+        "photo": null,
+        "atMillis": 1793667600000,
+        "inBudget": true,
+        "recurringId": null,
+        "offsetSeconds": 39600,
+        "taxId": null
+      },
+      {
+        "id": 102,
+        "ledgerId": 2,
+        "type": 0,
+        "categoryId": 1,
+        "accountId": 1,
+        "toAccountId": null,
+        "amountCents": 3000,
+        "currency": "AUD",
+        "rate": 1.0,
+        "feeCents": 0,
+        "toAmountCents": null,
+        "note": "Lunch",
+        "photo": null,
+        "atMillis": 1794272400000,
+        "inBudget": true,
+        "recurringId": null,
+        "offsetSeconds": 39600,
+        "taxId": null
+      },
+      {
+        "id": 103,
+        "ledgerId": 3,
+        "type": 0,
+        "categoryId": 1,
+        "accountId": 2,
+        "toAccountId": null,
+        "amountCents": 12000000,
+        "currency": "VND",
+        "rate": 0.0001,
+        "feeCents": 0,
+        "toAmountCents": null,
+        "note": "Pho",
+        "photo": null,
+        "atMillis": 1793840400000,
+        "inBudget": true,
+        "recurringId": null,
+        "offsetSeconds": 39600,
+        "taxId": null
+      },
+      {
+        "id": 104,
+        "ledgerId": 3,
+        "type": 1,
+        "categoryId": 2,
+        "accountId": 2,
+        "toAccountId": null,
+        "amountCents": 5000000,
+        "currency": "VND",
+        "rate": 0.0001,
+        "feeCents": 0,
+        "toAmountCents": null,
+        "note": "Pay",
+        "photo": null,
+        "atMillis": 1793926800000,
+        "inBudget": false,
+        "recurringId": null,
+        "offsetSeconds": 39600,
+        "taxId": null
+      },
+      {
+        "id": 105,
+        "ledgerId": 1,
+        "type": 1,
+        "categoryId": 2,
+        "accountId": 1,
+        "toAccountId": null,
+        "amountCents": 100000,
+        "currency": "AUD",
+        "rate": 1.0,
+        "feeCents": 0,
+        "toAmountCents": null,
+        "note": "Pay",
+        "photo": null,
+        "atMillis": 1793494800000,
+        "inBudget": false,
+        "recurringId": null,
+        "offsetSeconds": 39600,
+        "taxId": null
+      }
+    ]
+  },
+  "expected": {
+    "switcher": [
+      1,
+      2
+    ],
+    "allLedgers": {
+      "expenseCents": 5000,
+      "incomeCents": 100000,
+      "billIds": [
+        101,
+        102,
+        105
+      ]
+    },
+    "picked": [
+      {
+        "ledgers": [
+          1
+        ],
+        "expenseCents": 2000,
+        "incomeCents": 100000,
+        "billIds": [
+          101,
+          105
+        ]
+      },
+      {
+        "ledgers": [
+          3
+        ],
+        "expenseCents": 1200,
+        "incomeCents": 500,
+        "billIds": [
+          103,
+          104
+        ]
+      },
+      {
+        "ledgers": [
+          1,
+          3
+        ],
+        "expenseCents": 3200,
+        "incomeCents": 100500,
+        "billIds": [
+          101,
+          103,
+          104,
+          105
+        ]
+      }
+    ],
+    "search": {
+      "query": "pho",
+      "none": [
+        101
+      ],
+      "picked": {
+        "ledgers": [
+          3
+        ],
+        "billIds": [
+          103
+        ]
+      }
+    },
+    "budget": {
+      "totalSpentCents": 5000,
+      "byCategory": [
+        [
+          1,
+          5000
+        ]
+      ]
+    },
+    "recording": [
+      201
+    ],
+    "upcoming": [
+      {
+        "recurringId": 201,
+        "day": "2026-11-20"
+      }
+    ],
+    "balances": [
+      [
+        1,
+        95000
+      ],
+      [
+        2,
+        -7000000
+      ]
+    ],
+    "canArchive": {
+      "asIs": [
+        [
+          1,
+          true
+        ],
+        [
+          2,
+          true
+        ]
+      ],
+      "onceTripIsArchived": [
+        [
+          1,
+          false
+        ]
+      ]
+    },
+    "defaultLedger": {
+      "asIs": 1,
+      "onceMainIsArchived": 2,
+      "onceTripIsBeforeMain": 2
+    }
+  }
+}

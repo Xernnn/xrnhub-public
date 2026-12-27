@@ -83,17 +83,3 @@
 .find-more { min-height: 36px; color: var(--muted); font-size: 13px; font-weight: 700; }
 
 .find-none { margin: 24px 0; color: var(--muted); text-align: center; }
-
-@media (min-width: 640px) {
-  dialog.find-sheet { width: 420px; }
-}
-
-.find-sheet h2 { overflow-wrap: anywhere; }
-
-.find-amount { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
-
-.find-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
-
-.find-fact span { flex: none; color: var(--muted); font-size: 13px; }
-
-.find-fact b { min-width: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }

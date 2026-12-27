@@ -1,0 +1,21 @@
+{
+  "about": "What a block's daily limit is on a day (I65). Run by the engine's tests, the status page's and xrnhub's: the three must agree. Days are local epoch days; 20440 is Thursday 18 December 2025.",
+  "cases": [
+    { "name": "no daily limit", "block": { "dailyAllowanceMs": 0, "limitByDay": { "6": 3600000 } }, "day": 20442, "limitMs": 0 },
+    { "name": "the same every day", "block": { "dailyAllowanceMs": 1800000 }, "day": 20440, "limitMs": 1800000 },
+    { "name": "more on Saturday", "block": { "dailyAllowanceMs": 1800000, "limitByDay": { "6": 3600000, "7": 3600000 } }, "day": 20442, "limitMs": 3600000 },
+    { "name": "and not on Friday", "block": { "dailyAllowanceMs": 1800000, "limitByDay": { "6": 3600000, "7": 3600000 } }, "day": 20441, "limitMs": 1800000 },
+    { "name": "a weekday of 0 is the everyday limit", "block": { "dailyAllowanceMs": 1800000, "limitByDay": { "6": 0 } }, "day": 20442, "limitMs": 1800000 },
+    { "name": "Sunday is day 7", "block": { "dailyAllowanceMs": 1800000, "limitByDay": { "7": 600000 } }, "day": 20443, "limitMs": 600000 },
+    { "name": "Monday is day 1", "block": { "dailyAllowanceMs": 1800000, "limitByDay": { "1": 600000 } }, "day": 20444, "limitMs": 600000 },
+    { "name": "going down, first week", "block": { "dailyAllowanceMs": 3600000, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20446, "limitMs": 3600000 },
+    { "name": "going down, second week", "block": { "dailyAllowanceMs": 3600000, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20447, "limitMs": 3300000 },
+    { "name": "going down, arrived", "block": { "dailyAllowanceMs": 3600000, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20840, "limitMs": 1800000 },
+    { "name": "going down, the last step is a short one", "block": { "dailyAllowanceMs": 3600000, "stepDown": { "toMs": 1800000, "stepMs": 700000, "fromDay": 20440 } }, "day": 20461, "limitMs": 1800000 },
+    { "name": "before the day it begins", "block": { "dailyAllowanceMs": 3600000, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20430, "limitMs": 3600000 },
+    { "name": "going down on a day with its own limit", "block": { "dailyAllowanceMs": 3600000, "limitByDay": { "6": 5400000 }, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20449, "limitMs": 5100000 },
+    { "name": "a day already below where it goes stays", "block": { "dailyAllowanceMs": 3600000, "limitByDay": { "6": 900000 }, "stepDown": { "toMs": 1800000, "stepMs": 300000, "fromDay": 20440 } }, "day": 20841, "limitMs": 900000 },
+    { "name": "never to nothing", "block": { "dailyAllowanceMs": 600000, "stepDown": { "toMs": 0, "stepMs": 600000, "fromDay": 20440 } }, "day": 20840, "limitMs": 60000 },
+    { "name": "a step of 0 is no step", "block": { "dailyAllowanceMs": 600000, "stepDown": { "toMs": 60000, "stepMs": 0, "fromDay": 20440 } }, "day": 20840, "limitMs": 600000 }
+  ]
+}
