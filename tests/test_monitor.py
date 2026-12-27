@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from support import USER, FakePhone, make_loops, habit, stamp_of, write_json
-from hublib import health, logscan, machine, metrics
+from hublib import apps, health, logscan, machine, metrics
 from hublib.inventory import Inventory
 from hublib.log import HubLog
 from hublib.sources import Sources
@@ -1042,8 +1042,8 @@ class Holdings(Base):
         self.assertGreater(app["bytes"], 0)
         self.assertEqual(doc["fed"]["apps"]["xrnimg"][-1], 2)
 
-    def test_xrncards_counts_the_answers_of_each_day_and_reads_no_card(self):
-        folder = os.path.join(self.phone.home, "xrncards-sync", "data", "users", USER)
+    def test_xrnlrn_counts_the_answers_of_each_day_and_reads_no_card(self):
+        folder = os.path.join(self.phone.home, "xrnlrn-sync", "data", "users", USER)
         os.makedirs(folder)
         today = datetime.fromtimestamp(NOW).date()
         with sqlite3.connect(os.path.join(folder, "cards.sqlite")) as db:
@@ -1051,20 +1051,20 @@ class Holdings(Base):
             db.executemany("INSERT INTO days VALUES(?, ?)", [(today.isoformat(), 30), ("2026-01-02", 12)])
         db.close()
         doc = self.inventory.sweep(NOW)
-        app = self.by_name(doc)["xrncards"]
+        app = self.by_name(doc)["xrnlrn"]
         self.assertEqual((app["records"], app["unit"]), (42, "answers"))
-        self.assertEqual(doc["fed"]["apps"]["xrncards"][-1], 30)
+        self.assertEqual(doc["fed"]["apps"]["xrnlrn"][-1], 30)
         self.phone.put(os.path.join(folder, "cards.sqlite"), "not a database")
-        self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrncards"]["records"], 0)
+        self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrnlrn"]["records"], 0)
 
-    def test_xrndocs_is_counted_by_its_files_and_never_opened(self):
-        folder = os.path.join(self.phone.home, "xrndocs-sync", "data", "users", USER)
+    def test_xrndoc_is_counted_by_its_files_and_never_opened(self):
+        folder = os.path.join(self.phone.home, "xrndoc-sync", "data", "users", USER)
         self.phone.put(os.path.join(folder, "docs.sqlite"), "made-up ciphertext")
         self.phone.put(os.path.join(folder, "att", "Qm9vb2tzaGVsZjEyMzQ1Ng"), "a sealed page")
         with mock.patch("sqlite3.connect", wraps=sqlite3.connect) as opened, \
                 mock.patch("builtins.open", wraps=open) as read:
-            app = self.by_name(self.inventory.sweep(NOW))["xrndocs"]
-        self.assertFalse([c for c in opened.call_args_list + read.call_args_list if "xrndocs" in str(c)])
+            app = self.by_name(self.inventory.sweep(NOW))["xrndoc"]
+        self.assertFalse([c for c in opened.call_args_list + read.call_args_list if "xrndoc" in str(c)])
         self.assertEqual((app["records"], app["unit"]), (2, "files"))
 
     def test_xrnmail_counts_the_threads_its_devices_share(self):
@@ -1229,16 +1229,16 @@ class Holdings(Base):
         self.phone.put(os.path.join(home, "xrnins", "data", "xrnins.sqlite"), "x")
         self.phone.put(os.path.join(home, "xrnmoni", "data", "xrnmoni.db"), "x")
         self.phone.put(os.path.join(home, "xrnimg-sync", "data", "users", USER, "photos.sqlite"), "x")
-        self.phone.put(os.path.join(home, "xrndocs-sync", "data", "users", USER, "docs.sqlite"), "x")
-        self.phone.put(os.path.join(home, "xrncards-sync", "data", "users", USER, "cards.sqlite"), "x")
+        self.phone.put(os.path.join(home, "xrndoc-sync", "data", "users", USER, "docs.sqlite"), "x")
+        self.phone.put(os.path.join(home, "xrnlrn-sync", "data", "users", USER, "cards.sqlite"), "x")
         doc = self.inventory.sweep(NOW)
         self.assertEqual(doc["backups"], [
             {"name": "xrnloop", "user": USER, "at": stamps["xrnloop-sync"]},
             {"name": "xrnins", "user": None, "at": stamps["xrnins"]},
             {"name": "xrnimg", "user": USER, "at": None},
             {"name": "xrnmoni", "user": None, "at": stamps["xrnmoni"]},
-            {"name": "xrndocs", "user": USER, "at": None},
-            {"name": "xrncards", "user": USER, "at": None},
+            {"name": "xrndoc", "user": USER, "at": None},
+            {"name": "xrnlrn", "user": USER, "at": None},
         ])
         self.assertEqual(doc["backup"], stamps["xrnmoni"], "the newest, xrnmoni's .backup.db among them")
 
@@ -1275,6 +1275,184 @@ class Holdings(Base):
         self.watcher.sweep(NOW)
         daily = self.watcher.data_doc()["daily"]
         self.assertEqual(daily["writes"]["xrnloop"][-1], 2)
+
+
+class BeforeDeploy:
+    """A phone before a renamed service's own deploy has moved it."""
+
+    def run_minutes(self, count=1):
+        for _ in range(count):
+            self.clock[0] += 60
+            self.watcher.minute_tick(self.clock[0])
+
+    def open_kinds(self):
+        return sorted((i["kind"], i["target"]) for i in self.store.incidents() if i["ended"] is None)
+
+    def before_deploy(self, name, old, old_path):
+        """The phone before [name]'s deploy: its runit service, runsv and program under [old], and
+        published at [old_path]."""
+        self.mac.system = lambda: {"uptime": 1000 + self.clock[0] - NOW, "load": [0, 0, 0], "procs": 1}
+        service = machine.BY_NAME[name]
+        at = machine.SERVICES.index(service)
+        shutil.rmtree(os.path.join(self.phone.prefix, "var", "service", service.runit))
+        self.phone.service(old, 100 + at, since=NOW - 86400)
+        self.phone.process(9001 + at, parent=9000, name="runsv", argv=["runsv", old])
+        self.phone.process(100 + at, parent=9001 + at,
+                           argv=["python", f"{self.phone.home}/{old}/{old}.py", "--port", str(service.port)])
+        # Funnel publishes it at its old path only.
+        self.phone.commands["tailscale"] = (0, FUNNEL.replace(f"|-- /{name} ", f"|-- {old_path} "))
+        return service
+
+
+class RenamedHistory(Base):
+    def test_history_under_the_old_names_goes_on_under_the_new(self):
+        # xrndoc and xrnlrn were xrndocs and xrncards until 2026-12-16.
+        folder = os.path.join(self.root, "before")
+        os.makedirs(folder)
+        db = sqlite3.connect(os.path.join(folder, "monitor.sqlite"))
+        db.executescript(metrics.SCHEMA)
+        db.executemany("INSERT INTO service(span, at, name, up) VALUES(60, ?, ?, ?)",
+                       [(NOW - 120, "xrndocs", 1), (NOW - 60, "xrndocs", 1), (NOW - 60, "xrndoc", 0),
+                        (NOW - 120, "xrncards", 1)])
+        db.execute("INSERT INTO traffic(span, at, name, reqs) VALUES(60, ?, 'xrndocs', 5)", (NOW - 120,))
+        db.execute("INSERT INTO incidents(kind, target, started) VALUES('down', 'xrncards', ?)", (NOW - 300,))
+        db.execute("INSERT INTO log_state VALUES('xrndocs', 42, 1000)")
+        db.execute("INSERT INTO data_days(day, app, bytes, records) VALUES('2026-12-15', 'xrncards', 10, 3)")
+        db.commit()
+        db.close()
+        store = metrics.Store(folder)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.rows("SELECT at, name, up FROM service WHERE name LIKE 'xrndoc%' ORDER BY at"),
+                         [(NOW - 120, "xrndoc", 1), (NOW - 60, "xrndoc", 0)])  # a row under the new name stays
+        self.assertEqual(store.rows("SELECT name FROM service WHERE name IN ('xrncards', 'xrnlrn')"), [("xrnlrn",)])
+        self.assertEqual(store.rows("SELECT name, reqs FROM traffic"), [("xrndoc", 5)])
+        self.assertEqual(list(store.open_incidents()), [("down", "xrnlrn")])
+        self.assertEqual(store.log_position("xrndoc"), (42, 1000))  # its log goes on from the same line
+        self.assertEqual(store.rows("SELECT app, records FROM data_days"), [("xrnlrn", 3)])
+        # Once: a row written under an old name later (by an old hub, say) is left alone.
+        store.write("INSERT INTO traffic(span, at, name, reqs) VALUES(60, ?, 'xrndocs', 1)", (NOW,))
+        store.carry_over_renames()
+        self.assertEqual(store.rows("SELECT name FROM traffic WHERE at = ?", (NOW,)), [("xrndocs",)])
+
+
+class RenamedDoc(BeforeDeploy, Base):
+    """xrndoc was xrndocs until 2026-12-16. Its own deploy moves its folder, runit service and log to
+    the new name and publishes /xrndoc beside /xrndocs, and can land before the hub's or after it.
+    Until it does, the hub finds them under the old name; once the folder has moved, the new one wins."""
+
+    def setUp(self):
+        super().setUp()
+        self.doc = self.before_deploy("xrndoc", "xrndocs-sync", "/xrndocs")
+        self.old_home = os.path.join(self.phone.home, "xrndocs-sync")
+        self.papers = os.path.join(self.old_home, "data", "users", USER)
+        self.phone.put(os.path.join(self.papers, "docs.sqlite"), "made-up ciphertext")
+        self.phone.put(os.path.join(self.papers, "att", "Qm9vb2tzaGVsZjEyMzQ1Ng"), "a sealed page")
+        os.utime(os.path.join(self.papers, "docs.sqlite"), (NOW - 600,) * 2)
+
+    def move(self):
+        """What its deploy does, as far as the hub can tell: the folder, runit service and log move."""
+        os.rename(self.old_home, os.path.join(self.phone.home, "xrndoc-sync"))
+        self.phone.service("xrndoc-sync", 600, since=NOW)
+        self.phone.log("xrndoc-sync", "")
+
+    def test_its_files_are_counted_in_the_old_folder_and_then_in_the_new(self):
+        held = self.by_name(self.inventory.sweep(NOW))["xrndoc"]
+        self.assertEqual((held["records"], held["unit"]), (2, "files"))
+        self.assertGreater(held["bytes"], 0)
+        self.move()
+        self.assertEqual(self.by_name(self.inventory.sweep(NOW))["xrndoc"]["records"], 2)
+
+    def test_when_it_last_wrote_is_read_in_the_old_folder(self):
+        self.assertEqual(apps.written(self.source(USER), "xrndoc"), NOW - 600)
+
+    def test_its_backup_copies_are_found_in_the_old_folder(self):
+        copy = os.path.join(self.papers, "docs.backup.sqlite")
+        self.phone.put(copy, "x")
+        os.utime(copy, (NOW - 3600,) * 2)
+        self.assertIn({"name": "xrndoc", "user": USER, "at": NOW - 3600}, self.inventory.backups())
+
+    def test_its_service_is_watched_under_the_old_name_and_restarts_there(self):
+        self.assertEqual(self.mac.service(self.doc)["state"], "run")
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])  # nor is it off the internet, at its old path
+        self.watcher.restart("xrndoc")
+        self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", "xrndocs-sync"))
+
+    def test_a_copy_left_running_under_the_old_name_is_still_caught(self):
+        self.phone.process(555, parent=1, argv=["python", f"{self.old_home}/xrndocs-sync.py", "--port", "5247"])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unsupervised", "xrndoc")])
+        self.assertEqual(self.store.incidents()[0]["detail"], "pid 555")
+
+    def test_once_its_deploy_has_moved_it_the_new_names_win(self):
+        self.move()
+        self.assertEqual(self.mac.service(self.doc)["pid"], 600)
+        self.assertEqual(self.mac.log_dir(self.doc), os.path.join(self.phone.prefix, "var", "log", "sv", "xrndoc-sync"))
+        self.watcher.restart("xrndoc")
+        self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", "xrndoc-sync"))
+
+    def test_once_moved_it_must_be_published_at_its_new_path(self):
+        self.move()
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("funnel", "xrndoc")])  # the old alias alone isn't enough
+        # As its deploy leaves it: the new path, and the old one kept for the old phone app.
+        self.phone.commands["tailscale"] = (0, FUNNEL + "|-- /xrndocs    proxy http://127.0.0.1:5247\n")
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+
+    def test_its_log_is_read_from_the_old_folder_and_then_from_the_new(self):
+        self.phone.log("xrndocs-sync", f'{stamp_of(self.ago(seconds=20))} 203.0.113.9 "GET /api/changes HTTP/1.1" 200 -')
+        self.watcher.minute_tick(self.clock[0])
+        self.phone.log("xrndoc-sync", f'{stamp_of(self.ago(seconds=-30))} 203.0.113.9 "POST /api/changes HTTP/1.1" 200 -')
+        self.run_minutes()
+        total = self.store.totals(3600, self.clock[0])["xrndoc"]
+        self.assertEqual((total["reqs"], total["writes"]), (2, 1))
+
+    def by_name(self, doc):
+        return {a["name"]: a for a in doc["apps"]}
+
+
+class RenamedLrn(BeforeDeploy, Base):
+    """xrnlrn was xrncards until 2026-12-16, its server ~/xrncards-sync. As with xrndoc, its deploy
+    moves it, before the hub's or after it."""
+
+    def setUp(self):
+        super().setUp()
+        self.lrn = self.before_deploy("xrnlrn", "xrncards-sync", "/xrncards")
+        self.old_home = os.path.join(self.phone.home, "xrncards-sync")
+        folder = os.path.join(self.old_home, "data", "users", USER)
+        os.makedirs(folder)
+        today = datetime.fromtimestamp(NOW).date().isoformat()
+        with sqlite3.connect(os.path.join(folder, "cards.sqlite")) as db:
+            db.execute("CREATE TABLE days(day TEXT PRIMARY KEY, answered INTEGER)")
+            db.executemany("INSERT INTO days VALUES(?, ?)", [(today, 30), ("2026-01-02", 12)])
+        db.close()
+
+    def test_its_answers_are_counted_in_the_old_folder_and_then_in_the_new(self):
+        doc = self.inventory.sweep(NOW)
+        held = {a["name"]: a for a in doc["apps"]}["xrnlrn"]
+        self.assertEqual((held["records"], held["unit"]), (42, "answers"))
+        self.assertGreater(held["bytes"], 0)
+        self.assertEqual(doc["fed"]["apps"]["xrnlrn"][-1], 30)
+        os.rename(self.old_home, os.path.join(self.phone.home, "xrnlrn-sync"))
+        self.assertEqual({a["name"]: a for a in self.inventory.sweep(NOW)["apps"]}["xrnlrn"]["records"], 42)
+
+    def test_its_service_is_watched_under_the_old_name_and_restarts_there(self):
+        self.assertEqual(self.mac.service(self.lrn)["state"], "run")
+        self.watcher.sweep(self.clock[0])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [])
+        self.watcher.restart("xrnlrn")
+        self.assertEqual(self.phone.ran[-1][2], os.path.join(self.phone.prefix, "var", "service", "xrncards-sync"))
+
+    def test_a_copy_left_running_under_the_old_name_is_still_caught(self):
+        self.phone.process(555, parent=1, argv=["python", f"{self.old_home}/xrncards-sync.py", "--port", "5248"])
+        self.run_minutes()
+        self.assertEqual(self.open_kinds(), [("unsupervised", "xrnlrn")])
+        self.assertEqual(self.store.incidents()[0]["detail"], "pid 555")
 
 
 class LogSearch(Base):

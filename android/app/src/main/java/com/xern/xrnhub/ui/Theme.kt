@@ -13,9 +13,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.xern.xrnhub.R
@@ -107,7 +105,7 @@ val colors: Palette
  */
 @OptIn(ExperimentalTextApi::class)
 private fun misans(weight: FontWeight, wght: Int) =
-    Font(R.font.misans_vf, weight, variationSettings = FontVariation.Settings(FontVariation.weight(wght)))
+    xrnFont(R.font.misans_vf, weight, wght)
 
 val MiSans = FontFamily(
     misans(FontWeight.Normal, 330),
@@ -208,8 +206,8 @@ private val SERVICE_COLORS = mapOf(
     "xrnmark" to ServiceColor(Color(0xFFAC717A)),
     "xrnmoni" to ServiceColor(Color(0xFF039B7D)),
     "xrndrop" to ServiceColor(Color(0xFFDE0060), Color(0xFFEF266D)),
-    "xrndocs" to ServiceColor(Color(0xFFB48A6C)),
-    "xrncards" to ServiceColor(Color(0xFF6C6096), Color(0xFF7B6FA7)),
+    "xrndoc" to ServiceColor(Color(0xFFB48A6C)),
+    "xrnlrn" to ServiceColor(Color(0xFF6C6096), Color(0xFF7B6FA7)),
     "tailscale" to SYSTEM_COLOR,
     "ssh" to SYSTEM_COLOR,
 )

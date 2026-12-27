@@ -26,8 +26,8 @@ android {
         applicationId = "com.xern.xrnhub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 25
-        versionName = "1.6.0"
+        versionCode = 38
+        versionName = "1.14.0"
         buildConfigField("String", "DEFAULT_ADDRESS", "\"${filled("hub.address")}\"")
         buildConfigField("String", "DEFAULT_USER", "\"${filled("hub.user")}\"")
     }
@@ -71,6 +71,9 @@ dependencies {
     testImplementation(libs.junit)
     // Android itself off a phone: the apps' search providers and the intents that open a result.
     testImplementation(libs.robolectric)
+    // And taps, typing and Back on its screens.
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
 // The ranking's cases are the server's own (data/Find.kt is a port of its find.py).

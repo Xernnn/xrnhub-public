@@ -203,7 +203,9 @@ def readable(src, path):
 
 
 class Money(Source):
-    """xrnwal's bills, accounts, savings plans and repeating bills."""
+    """xrnwal's bills, accounts, savings plans and repeating bills: an archived ledger's bills and
+    repeating bills aren't searched, as the wallet's own Search leaves them out until that ledger is
+    picked (its docs/archived.md)."""
 
     name = "money"
 
@@ -217,7 +219,7 @@ class Money(Source):
         named = {cid: [n for n in w.category(cid) if n] for cid in w.categories}
         for b in w.bills:
             at = clock_time(b["atMillis"])
-            if at is None or b.get("id") is None:
+            if at is None or b.get("id") is None or not w.in_use(b):
                 continue
             title, fields = self.called(w, b, named)
             found.append(find.item(
@@ -226,6 +228,8 @@ class Money(Source):
             if b.get("recurringId") is not None and b["atMillis"] >= newest.get(b["recurringId"], b)["atMillis"]:
                 newest[b["recurringId"]] = b
         for r in api.listed(doc, "recurring"):
+            if not w.in_use(r):
+                continue
             title, fields = self.called(w, r, named)
             found.append(find.item(f"repeat/{r.get('id')}", title, fields, cents=whole_cents(r.get("amountCents")),
                                    ref=("repeat", w, r, newest.get(r.get("id")))))

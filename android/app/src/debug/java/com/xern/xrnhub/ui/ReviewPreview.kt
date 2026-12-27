@@ -7,9 +7,11 @@ package com.xern.xrnhub.ui
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 
 @Composable
 private fun Review() = PageFrame { ReviewBody(Fake.review) }
@@ -40,3 +42,21 @@ fun ReviewPhoneOnly() = PageFrame {
 @Preview(widthDp = 390, heightDp = 760)
 @Composable
 fun DayLight() = Day()
+
+/** The money section alone: the month, as it opens, or the year. */
+@Composable
+private fun Money(start: String = "month") = PageFrame {
+    Box(Modifier.padding(16.dp)) { MoneySection(Fake.review.money!!, start) {} }
+}
+
+@Preview(widthDp = 390, heightDp = 1500)
+@Composable
+fun MoneyLight() = Money()
+
+@Preview(widthDp = 390, heightDp = 1500, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun MoneyDark() = Money()
+
+@Preview(widthDp = 390, heightDp = 1700)
+@Composable
+fun MoneyYearLight() = Money("year")

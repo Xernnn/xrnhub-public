@@ -23,13 +23,24 @@ and days the watch was off, and a worn hour is the higher of the two counts.
 
 A day's sleep is every sleep that ends on it, the night and any nap, added up; its bedtime and
 waking are the night's, the longest of them.
+
+The watch lists a day's activity file only after midnight (or when it restarts), so all day long the
+day's step records are the phone's alone, far short of what the watch shows. xrnfit reads the
+watch's own count of the day's steps so far every few minutes and posts it to /api/health/live; the
+highest it has sent for a day is kept in health_live, and the day's steps read never less than it.
+It's the same walking the records count, so it's never added to them, and it has no time of day, so
+no quarter hour or bucket gets it. Once the watch's file is in, its records hold those steps and the
+count matters no more; it goes after LIVE_KEEP_DAYS.
 """
+import copy
 import json
 import math
 import re
 import sqlite3
+import threading
 import time
-from datetime import datetime
+from collections import OrderedDict
+from datetime import date, datetime, timedelta
 from itertools import groupby
 from operator import itemgetter
 
@@ -86,7 +97,15 @@ CREATE INDEX IF NOT EXISTS health_day ON health(kind, day, source);
 CREATE INDEX IF NOT EXISTS health_kind_start ON health(kind, start);
 CREATE INDEX IF NOT EXISTS health_received ON health(received);
 CREATE INDEX IF NOT EXISTS health_source_received ON health(source, received);
+CREATE TABLE IF NOT EXISTS health_goals(kind TEXT PRIMARY KEY, value REAL NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS health_live(day TEXT PRIMARY KEY, steps INTEGER NOT NULL, at INTEGER NOT NULL);
 """
+# The goals xrnfit keeps, which it sends so the other screens (the laptop's bar) colour a day as the
+# phone does, and the range each can have.
+GOALS = {"steps": (1000, 100_000)}
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+LIVE_NEAR_DAYS = 2  # how far from the server's today a day the watch counts can be, either way
+LIVE_KEEP_DAYS = 14  # the watch's file has come in long before: its records hold those steps
 
 
 class BadHealth(ValueError):
@@ -251,6 +270,7 @@ def write(log, user, doc, now_ms=None):
             )
         for rid in delete:
             deleted += db.execute("DELETE FROM health WHERE source = ? AND rid = ?", (source, rid)).rowcount > 0
+    changed(log, user)
     return len(records), deleted
 
 
@@ -282,7 +302,75 @@ def delete_one(log, user, doc):
         gone = 0
         for r in rids:
             gone += db.execute("DELETE FROM health WHERE source = ? AND rid = ?", (source, r)).rowcount > 0
+    changed(log, user)
     return gone
+
+
+def set_goals(log, user, doc, now_ms=None):
+    """Keeps the goals in a POST body, {"steps": 10000}: each a whole number in its GOALS range.
+    Returns every goal now kept. Raises BadHealth, and keeps nothing, for a body with a bad one."""
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if not isinstance(doc, dict) or not doc:
+        raise BadHealth('body must be {"steps": N}')
+    for kind, value in doc.items():
+        if kind not in GOALS:
+            raise BadHealth("bad goal")
+        lo, hi = GOALS[kind]
+        if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+            raise BadHealth(f"{kind} goal must be a whole number from {lo} to {hi}")
+    db = log.db(user)
+    with db:
+        db.executemany("INSERT OR REPLACE INTO health_goals(kind, value, at) VALUES(?,?,?)",
+                       [(kind, value, now_ms) for kind, value in doc.items()])
+    return goals(db)
+
+
+def goals(db):
+    """The goals kept, {"steps": 10000}; empty before xrnfit has sent any."""
+    return {kind: whole(value) for kind, value in db.execute("SELECT kind, value FROM health_goals ORDER BY kind")}
+
+
+def set_live(log, user, doc, now_ms=None):
+    """Keeps the watch's own count of a day's steps so far in a POST body, {"day": "2026-11-15",
+    "steps": 8123, "at": epoch ms when the watch said it}, if it's more than the count kept for that
+    day: the count only grows through a day, so one sent late or again changes nothing. Counts of days
+    more than LIVE_KEEP_DAYS ago go. Returns the day's count now kept. Raises BadHealth, and keeps
+    nothing, for a bad body."""
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if not isinstance(doc, dict):
+        raise BadHealth('body must be {"day", "steps", "at"}')
+    day, steps = doc.get("day"), doc.get("steps")
+    try:
+        day = date.fromisoformat(day) if isinstance(day, str) and DAY.fullmatch(day) else None
+    except ValueError:  # 2026-02-30
+        day = None
+    if day is None:
+        raise BadHealth("day must be a day, as 2026-11-15")
+    today = datetime.fromtimestamp(now_ms / 1000).date()
+    if abs((day - today).days) > LIVE_NEAR_DAYS:
+        raise BadHealth(f"day must be within {LIVE_NEAR_DAYS} days of today")
+    lo, hi = LIMITS["steps"]
+    if isinstance(steps, bool) or not isinstance(steps, int) or not lo <= steps <= hi:
+        raise BadHealth(f"steps must be a whole number from {lo} to {hi}")
+    at = moment_ms(doc.get("at"), now_ms, "at")
+    db = log.db(user)
+    with db:
+        grew = db.execute(
+            "INSERT INTO health_live(day, steps, at) VALUES(?,?,?)"
+            " ON CONFLICT(day) DO UPDATE SET steps = excluded.steps, at = excluded.at"
+            " WHERE excluded.steps > health_live.steps", (day.isoformat(), steps, at),
+        ).rowcount
+        gone = db.execute("DELETE FROM health_live WHERE day < ?",
+                          ((today - timedelta(days=LIVE_KEEP_DAYS)).isoformat(),)).rowcount
+        kept = db.execute("SELECT steps FROM health_live WHERE day = ?", (day.isoformat(),)).fetchone()[0]
+    if grew or gone:
+        changed(log, user)
+    return kept
+
+
+def live_steps(db, lo_day, hi_day):
+    """{day: the watch's own count of its steps} for the days that have one, of [lo_day] to [hi_day]."""
+    return dict(db.execute("SELECT day, steps FROM health_live WHERE day BETWEEN ? AND ?", (lo_day, hi_day)))
 
 
 # ---- reading it back ---------------------------------------------------------------------------
@@ -348,6 +436,54 @@ def stage_minutes(start, end, stages):
     return out
 
 
+# How often each user's health rows changed in this process, by data folder and user: write(),
+# delete_one() and set_live() (the watch's count, when it grew or an old one went), the only writers,
+# count one each once their transaction is in. A summary worked out at one count is still right while
+# the count stays.
+_changes = {}
+_changes_lock = threading.Lock()
+# days_of()'s summaries, newest last: (data folder, user, first day, last day) -> (count, days).
+_days_kept = OrderedDict()
+_days_lock = threading.Lock()
+DAYS_KEPT = 32
+
+
+def changed(log, user):
+    """Counts a change to [user]'s health rows, so summaries worked out before it aren't used again."""
+    with _changes_lock:
+        key = (log.data_dir, user)
+        _changes[key] = _changes.get(key, 0) + 1
+
+
+def change_count(log, user):
+    with _changes_lock:
+        return _changes.get((log.data_dir, user), 0)
+
+
+def days_of(log, user, lo_day, hi_day):
+    """days() for [user]'s health, worked out once until it changes, and one at a time.
+
+    A year of days reads every step, distance and energy record in it, and the database driver lets
+    go of Python's lock and takes it back for each row: three such reads at once took 15 to 17 s
+    each on the server's phone where one alone took half a second, past xrnfit's 20 s wait, and xrnfit
+    sends the same ranges together when it starts and after each batch it posts. Worked out in turn,
+    the second of two alike waits for the first and takes its answer."""
+    key = (log.data_dir, user, lo_day, hi_day)
+    with _days_lock:
+        count = change_count(log, user)
+        kept = _days_kept.get(key)
+        if kept is not None and kept[0] == count:
+            _days_kept.move_to_end(key)
+            return copy.deepcopy(kept[1])
+        found = days(log.db(user), lo_day, hi_day)
+        # The count read before the reading: a change during it leaves this one older than the next.
+        _days_kept[key] = (count, found)
+        _days_kept.move_to_end(key)
+        while len(_days_kept) > DAYS_KEPT:
+            _days_kept.popitem(last=False)
+        return copy.deepcopy(found)
+
+
 def blank_day():
     """A day with nothing in it, as days() and the API write one."""
     return {"steps": None, "sleep": None, "heartRate": None, "weightKg": None, "spo2": None, "stress": None,
@@ -366,7 +502,9 @@ def spread(db, kind, lo_day, hi_day):
 
 def days(db, lo_day, hi_day):
     """{day: {"steps", "sleep", "heartRate", "weightKg", "spo2", "stress"}} for the days that have
-    anything; times in the sleep stay epoch ms for the caller to write out."""
+    anything; times in the sleep stay epoch ms for the caller to write out. Every figure of a day's
+    steps the hub gives comes from here: a day's steps are its records' or the watch's own count of
+    them, whichever is more (live_steps)."""
     out = {}
 
     def at(day):
@@ -375,6 +513,10 @@ def days(db, lo_day, hi_day):
     for kind, key in AMOUNTS.items():
         for day, sources in counted(db, kind, lo_day, hi_day).items():
             at(day)[key] = round(day_total(day, sources))
+    for day, count in live_steps(db, lo_day, hi_day).items():
+        # The higher, never the two added up: the watch counted the walking the records count.
+        held = at(day)["steps"]
+        at(day)["steps"] = count if held is None else max(held, count)
     for day, (low, mean, high) in spread(db, "heart_rate", lo_day, hi_day).items():
         at(day)["heartRate"] = {"min": whole(low), "avg": round(mean), "max": whole(high), "resting": None}
     best = chosen(db, "resting_heart_rate", lo_day, hi_day)
@@ -516,7 +658,8 @@ def day_parts(day, sources):
 def step_buckets(db, lo_day, hi_day, every_minutes):
     """[(bucket start ms, steps)]: each day's steps as counted() has them, summed in buckets of
     [every_minutes] counted from each day's local midnight, oldest first, empty buckets left out.
-    Each day's buckets add up to its total in days()."""
+    Each day's buckets add up to its total in days(), except on a day the watch's own count, which
+    has no time of day, is more than its records."""
     every = every_minutes * MINUTE_MS
     sums = {}
     for day, sources in counted(db, "steps", lo_day, hi_day).items():

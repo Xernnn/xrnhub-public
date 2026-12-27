@@ -587,6 +587,31 @@ class FitReleases(Served):
             self.assertEqual(self.call("GET", f"/api/xrnfit/update/{name}")[0], 404, name)
         self.assertEqual(self.call("GET", "/api/xrnfit/updates")[0], 404)
 
+    def test_the_other_apps_releases_are_kept_the_same_way_under_their_own_names(self):
+        for app in ("xrntool", "xrnwea", "xrnpi"):
+            with self.subTest(app):
+                self.releases_of(app)
+
+    def releases_of(self, app):
+        shutil.rmtree(keyboard.release_folder(self.data, app), ignore_errors=True)
+        self.publish_fit()
+        phone = {"Authorization": f"Bearer {self.device_login()}"}
+        self.assertEqual(self.call("GET", f"/xrnhub/api/{app}/update", user=None)[0], 401)
+        self.assertEqual(self.call("GET", f"/xrnhub/api/{app}/update", user=None, headers=phone)[0], 404)
+        folder = keyboard.release_folder(self.data, app)
+        os.makedirs(folder, exist_ok=True)
+        apk = b"PK\x03\x04 a made-up calculator"
+        with open(os.path.join(folder, f"{app}-2.apk"), "wb") as f:
+            f.write(apk)
+        doc = {"versionCode": 2, "versionName": "0.1.1", "apk": f"{app}-2.apk", "size": len(apk),
+               "sha256": hashlib.sha256(apk).hexdigest()}
+        with open(os.path.join(folder, "app.json"), "w") as f:
+            json.dump(doc, f)
+        status, body, _ = self.call("GET", f"/xrnhub/api/{app}/update", user=None, headers=phone)
+        self.assertEqual((status, json.loads(body)), (200, doc))
+        self.assertEqual(self.call("GET", f"/xrnhub/api/{app}/update/{app}-2.apk", user=None, headers=phone)[:2], (200, apk))
+        self.assertEqual(self.call("GET", f"/api/{app}/update/xrnfit-27.apk")[0], 404)
+
 
 if __name__ == "__main__":
     unittest.main()

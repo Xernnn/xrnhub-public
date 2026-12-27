@@ -26,8 +26,12 @@ test('each page starts at its own path, the hub\'s at its tab', () => {
   assert.equal(pages.pageUrl(ORIGIN, pages.pageById('photos')), `${ORIGIN}/xrnimg/`)
   assert.equal(pages.pageUrl(ORIGIN, pages.pageById('notes')), `${ORIGIN}/xrnnote/`)
   assert.deepEqual([pages.pageById('photos').service, pages.pageById('notes').service], ['xrnimg', 'xrnnote'])
-  assert.equal(pages.pageUrl(ORIGIN, pages.pageById('documents')), `${ORIGIN}/xrndocs/`)
-  assert.equal(pages.pageUrl(ORIGIN, pages.pageById('cards')), `${ORIGIN}/xrncards/`)
+  // xrndoc and xrnlrn were xrndocs and xrncards until 2026-12-16; the pages' ids stay, as a profile
+  // may name either as its last page.
+  assert.equal(pages.pageUrl(ORIGIN, pages.pageById('documents')), `${ORIGIN}/xrndoc/`)
+  assert.equal(pages.pageUrl(ORIGIN, pages.pageById('cards')), `${ORIGIN}/xrnlrn/`)
+  assert.equal(pages.pageUrl(ORIGIN, pages.pageById('wallet')), `${ORIGIN}/xrnwal/`)
+  assert.deepEqual(pages.PAGES.slice(-3).map(page => page.id), ['documents', 'cards', 'wallet'], 'the wallet came last, on 2026-12-16')
   assert.equal(pages.pageById('calendars'), null, 'Radicale\'s page is left out')
   const ids = pages.PAGES.map(page => page.id)
   assert.equal(new Set(ids).size, ids.length)
@@ -61,7 +65,13 @@ test('an address belongs to the page whose path it is under', () => {
   assert.equal(pages.viewOf(`${ORIGIN}/xrnins/`, ORIGIN), 'insta')
   assert.equal(pages.viewOf(`${ORIGIN}/.web`, ORIGIN), null, 'no page\'s own: a link there opens where it is')
   assert.equal(pages.viewOf(`${ORIGIN}/xrnhubby/`, ORIGIN), null, 'a longer name is another path')
-  assert.equal(pages.viewOf(`${ORIGIN}/xrnwal/`, ORIGIN), null)
+  // A path that only starts with a page's name is not that page's: the old names of 2026-12-16.
+  assert.equal(pages.viewOf(`${ORIGIN}/xrndocs/`, ORIGIN), null)
+  assert.equal(pages.viewOf(`${ORIGIN}/xrncards/`, ORIGIN), null)
+  assert.equal(pages.viewOf(`${ORIGIN}/xrnwal/`, ORIGIN), 'wallet', 'a page of its own since 2026-12-16')
+  assert.equal(pages.viewOf(`${ORIGIN}/xrnwal/api/state`, ORIGIN), 'wallet')
+  assert.equal(pages.viewOf(`${ORIGIN}/xrnwallet/`, ORIGIN), null, 'its name before 21 Nov is no page')
+  assert.equal(pages.viewOf(`${ORIGIN}/xrnmail/`, ORIGIN), null, 'a service with no page here')
   assert.equal(pages.viewOf('https://elsewhere.example/xrnhub/', ORIGIN), null)
 })
 
@@ -81,6 +91,10 @@ test('a link to another page switches to it; another site opens outside; the res
   assert.deepEqual(pages.route(`${ORIGIN}/xrnhub/#review`, ORIGIN, 'hub'), { action: 'stay' })
   assert.deepEqual(pages.route(`${ORIGIN}/xrnloop/`, ORIGIN, 'hub'), { action: 'switch', page: 'habits', url: `${ORIGIN}/xrnloop/` })
   assert.deepEqual(pages.route(`${ORIGIN}/xrnhub/#today`, ORIGIN, 'habits'), { action: 'switch', page: 'today', url: `${ORIGIN}/xrnhub/#today` })
+  // A link from another page to the wallet shows the Wallet, at that address; the wallet's own links stay.
+  assert.deepEqual(pages.route(`${ORIGIN}/xrnwal/`, ORIGIN, 'hub'), { action: 'switch', page: 'wallet', url: `${ORIGIN}/xrnwal/` })
+  assert.deepEqual(pages.route(`${ORIGIN}/xrnwal/api/state`, ORIGIN, 'wallet'), { action: 'stay' })
+  assert.deepEqual(pages.route(`${ORIGIN}/xrnhub/#today`, ORIGIN, 'wallet'), { action: 'switch', page: 'today', url: `${ORIGIN}/xrnhub/#today` })
   assert.deepEqual(pages.route(`${ORIGIN}/xrntube/update/xrntube.crx`, ORIGIN, 'hub'), { action: 'stay' })
   assert.deepEqual(pages.route('https://github.com/someone/xrnhub', ORIGIN, 'hub'), { action: 'outside', url: 'https://github.com/someone/xrnhub' })
   assert.deepEqual(pages.route('mailto:someone@example.com', ORIGIN, 'hub'), { action: 'outside', url: 'mailto:someone@example.com' })
@@ -113,6 +127,7 @@ test('a page\'s own Sign out is told from a page signing out because its session
   assert.equal(watch.heard(1, 'DELETE', `${ORIGIN}/xrnhub/api/session`, 200, ORIGIN), true, 'the hub\'s Sign out')
   assert.equal(watch.heard(2, 'DELETE', `${ORIGIN}/xrnloop/api/session`, 200, ORIGIN), true, 'Habits\' Sign out')
   assert.equal(watch.heard(3, 'DELETE', `${ORIGIN}/xrnrule/session`, 200, ORIGIN), true, 'Blocks\' Sign out')
+  assert.equal(watch.heard(4, 'DELETE', `${ORIGIN}/xrnwal/api/session`, 200, ORIGIN), true, 'the Wallet\'s Sign out')
   // Refused first, then signed out: the page is reacting to the refusal, which the kept password mends.
   assert.equal(watch.heard(2, 'GET', `${ORIGIN}/xrnloop/api/changes`, 401, ORIGIN), false)
   now += 2000
@@ -149,9 +164,11 @@ test('a request already on its way when a page signs out, refused because of it,
   assert.equal(watch.heard(3, 'DELETE', `${ORIGIN}/xrnrule/session`, 200, ORIGIN), false)
 })
 
-test('only the server\'s pages get a permission, and only copying and full screen', () => {
+test('only the server\'s pages get a permission, and only copying, full screen and the keyboard in it', () => {
   assert.equal(pages.allowedPermission('clipboard-sanitized-write', `${ORIGIN}/xrnhub/`, ORIGIN), true)
   assert.equal(pages.allowedPermission('fullscreen', ORIGIN, ORIGIN), true)
+  assert.equal(pages.allowedPermission('keyboardLock', `${ORIGIN}/xrnlrn/`, ORIGIN), true)
+  assert.equal(pages.allowedPermission('keyboardLock', 'https://elsewhere.example/', ORIGIN), false)
   for (const permission of ['notifications', 'media', 'geolocation', 'clipboard-read', 'openExternal', 'hid']) {
     assert.equal(pages.allowedPermission(permission, `${ORIGIN}/xrnhub/`, ORIGIN), false, permission)
   }
@@ -166,7 +183,9 @@ test('a password box is answered only for the server itself, by the login its re
   assert.equal(pages.answersLogin({ ...box, scheme: 'digest' }, `${ORIGIN}/xrnhome/`, ORIGIN), false)
   assert.equal(pages.answersLogin({ ...box, host: 'elsewhere.example' }, 'https://elsewhere.example/', ORIGIN), false)
   assert.equal(pages.answersLogin(box, 'http://server.example.ts.net/xrnhome/', ORIGIN), false, 'not over plain http')
-  for (const realm of ['xrnhub', 'xrnloop', 'xrnrule', 'xrnwal', 'xrnhome', 'xrnins', 'xrnimg', 'xrnnote', 'xrndocs', 'xrncards']) assert.equal(pages.loginGroup(realm), 'sync', realm)
+  for (const realm of ['xrnhub', 'xrnloop', 'xrnrule', 'xrnwal', 'xrnhome', 'xrnins', 'xrnimg', 'xrnnote', 'xrndoc', 'xrnlrn']) assert.equal(pages.loginGroup(realm), 'sync', realm)
+  // Their realms until the rename of 2026-12-16, which a server not deployed since still names.
+  for (const realm of ['xrndocs', 'xrncards']) assert.equal(pages.loginGroup(realm), 'sync', realm)
   assert.equal(pages.loginGroup('XrnTube'), 'calendar')
   assert.equal(pages.loginGroup('Radicale - Password Required'), 'calendar')
   assert.equal(pages.loginGroup('Something else'), null)
@@ -176,8 +195,10 @@ test('a password box is answered only for the server itself, by the login its re
 test('the hub\'s service list says which pages\' servers are down', () => {
   assert.deepEqual(pages.readStatus(null), { reachable: false, down: [] })
   assert.deepEqual(pages.readStatus({}), { reachable: true, down: [] })
-  const reply = { services: [{ name: 'calendar', up: false }, { name: 'xrnloop', up: true }, { name: 'xrnwal', up: false }, { name: 'xrnrule', up: false }] }
-  assert.deepEqual(pages.readStatus(reply), { reachable: true, down: ['calendar', 'xrnwal', 'blocks'] })
+  const reply = { services: [{ name: 'calendar', up: false }, { name: 'xrnloop', up: true }, { name: 'xrntube', up: false }, { name: 'xrnrule', up: false }] }
+  assert.deepEqual(pages.readStatus(reply), { reachable: true, down: ['calendar', 'xrntube', 'blocks'] })
+  // xrnwal has a page since 2026-12-16: its server down is that page's.
+  assert.deepEqual(pages.readStatus({ services: [{ name: 'xrnwal', up: false }] }), { reachable: true, down: ['wallet'] })
 })
 
 test('a page comes to the front over Settings, never over setting up or a password box', () => {
@@ -196,7 +217,7 @@ test('--page= picks a page, and only a real one', () => {
 test('--open= opens one of the window\'s own pages at an address, and nothing else', () => {
   const open = (arg, origin = ORIGIN) => pages.openFromArgs(['/app', arg], origin)
   assert.deepEqual(open('--open=/xrnimg/#search/beach'), { page: 'photos', url: `${ORIGIN}/xrnimg/#search/beach` })
-  assert.deepEqual(open('--open=/xrnhub/#search//bill/12'), { page: 'search', url: `${ORIGIN}/xrnhub/#search//bill/12` })
+  assert.deepEqual(open('--open=/xrnwal/#/bill/12'), { page: 'wallet', url: `${ORIGIN}/xrnwal/#/bill/12` })
   assert.deepEqual(open('--open=/xrnhub/#today/2026-11-01'), { page: 'today', url: `${ORIGIN}/xrnhub/#today/2026-11-01` })
   assert.deepEqual(open('--open=/xrnhub/'), { page: 'server', url: `${ORIGIN}/xrnhub/` })
   assert.equal(open('--open=/xrnhub/', null), null, 'not before the window is set up')
@@ -212,11 +233,17 @@ test('the digits stay with the pages that had them; Search has a key of its own'
   assert.equal(pages.keyOf(pages.pageById('habits')), 'Ctrl+5')
   assert.equal(pages.keyOf(pages.pageById('search')), 'Ctrl+K')
   assert.equal(pages.keyOf(pages.pageById('notes')), null)
+  assert.equal(pages.keyOf(pages.pageById('wallet')), null, 'the Wallet, last, takes no digit from another page')
   assert.equal(pages.pageForKey('5', 'hub'), 'habits')
   assert.equal(pages.pageForKey('k', 'habits'), 'search')
   assert.equal(pages.pageForKey('k', null), 'search', 'from the sidebar')
   assert.equal(pages.pageForKey('k', 'hub'), null, 'the hub\'s page does it itself')
   for (const key of ['0', 'r', '=', 'ArrowLeft', '12']) assert.equal(pages.pageForKey(key, 'habits'), null)
+})
+
+test('Ctrl+F is the window\'s, but for the page that takes it to its own search', () => {
+  for (const view of ['hub', 'habits', 'wallet', null]) assert.equal(pages.findsHere(view), true, String(view))
+  assert.equal(pages.findsHere('insta'), false)
 })
 
 test('a page left in the background for half an hour is closed, but never the hub\'s or the one in front', () => {

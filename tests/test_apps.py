@@ -1,5 +1,6 @@
 """The Apps page: the catalogue, what's joined into it, and its endpoint."""
 import base64
+import gzip
 import http.client
 import json
 import math
@@ -28,8 +29,11 @@ from hublib.sources import Sources
 PW = "correct horse"
 NOW = int(datetime(2026, 11, 17, 12, 0, 0).timestamp())
 # As GitHub has them on 2026-11-21: every repo but these six is public; xrnmark, started private on
-# 2026-11-26, the seventh, and xrndrop, xrndocs and xrncards, on 2026-12-10.
-PRIVATE = {"xrnnote", "xrnimg", "xrnfit", "xrnlatro", "xrnhub", "home-server", "xrnmark", "xrndrop", "xrndocs", "xrncards"}
+# 2026-11-26, the seventh, and xrndrop, xrndoc and xrnlrn (xrndocs and xrncards until 2026-12-16), on
+# 2026-12-10, xrntool and xrnwea on 2026-12-20, and xrnpi on
+# 2026-12-23.
+PRIVATE = {"xrnnote", "xrnimg", "xrnfit", "xrnlatro", "xrnhub", "home-server", "xrnmark", "xrndrop", "xrndoc", "xrnlrn",
+           "xrntool", "xrnwea", "xrnpi"}
 ANDROID = os.path.join(support.ROOT, "android", "app", "src", "main")
 WEB = os.path.join(support.ROOT, "web")
 
@@ -48,10 +52,10 @@ def release_files(home, folder, phone=None, extension=None):
 
 
 class Catalogue(unittest.TestCase):
-    def test_there_are_twenty_three_projects_each_once(self):
-        self.assertEqual(len(apps.APPS), 23)
-        self.assertEqual(len({a.name for a in apps.APPS}), 23)
-        self.assertEqual(len({a.repo for a in apps.APPS}), 23)
+    def test_there_are_twenty_seven_projects_each_once(self):
+        self.assertEqual(len(apps.APPS), 27)
+        self.assertEqual(len({a.name for a in apps.APPS}), 27)
+        self.assertEqual(len({a.repo for a in apps.APPS}), 27)
 
     def test_xrnmail_runs_on_the_phone_too_and_shares_its_settings_through_its_own_service(self):
         # xrnmail-android (2026-11-26) is xrnmail on the phone, one project with the laptop app: the
@@ -67,7 +71,7 @@ class Catalogue(unittest.TestCase):
         mark = apps.BY_NAME["xrnmark"]
         self.assertEqual((mark.group, mark.runs, mark.service, mark.holds, mark.package, mark.web, mark.public),
                          ("focus", ("Browser", "Server"), "xrnmark", "xrnmark", None, None, False))
-        self.assertEqual(apps.versions_of(mark), [{"on": None, "version": "0.3.0"}])
+        self.assertEqual(apps.versions_of(mark), [{"on": None, "version": "0.3.2"}])
         self.assertEqual(machine.BY_NAME["xrnmark"][:7],
                          ("xrnmark", "xrnmark-sync", 5244, "/health", "xrnmark-sync", True, "xrnmark-sync.py"))
 
@@ -80,15 +84,41 @@ class Catalogue(unittest.TestCase):
         self.assertIn("xrndrop", watcher.service_names()["logs"])
         self.assertIn("xrndrop", inventory.BY_FILES, "a drop is sealed: counted by its files, never read")
 
-    def test_xrndocs_and_xrncards_run_on_the_phone_with_a_page_each(self):
-        for name, group, port in (("xrndocs", "life", 5247), ("xrncards", "time", 5248)):
+    def test_xrndoc_and_xrnlrn_run_on_the_phone_with_a_page_each(self):
+        for name, group, port in (("xrndoc", "life", 5247), ("xrnlrn", "time", 5248)):
             app = apps.BY_NAME[name]
             self.assertEqual((app.group, app.runs, app.service, app.holds, app.package, app.web, app.public),
                              (group, ("Phone", "Laptop", "Server"), name, name, f"com.xern.{name}", f"/{name}/", False))
             self.assertEqual(machine.BY_NAME[name][:7],
                              (name, f"{name}-sync", port, "/health", f"{name}-sync", True, f"{name}-sync.py"))
             self.assertIn(name, watcher.service_names()["logs"])
-        self.assertIn("xrndocs", inventory.BY_FILES, "a paper is sealed: counted by its files, never read")
+        self.assertIn("xrndoc", inventory.BY_FILES, "a paper is sealed: counted by its files, never read")
+
+    def test_xrndoc_and_xrnlrn_go_by_their_new_names_and_their_cards_know_the_old_apps(self):
+        # xrndocs and xrncards until 2026-12-16. Each installs as a new app beside the old one until
+        # its first sync, so its row names the old package too.
+        doc, lrn = apps.BY_NAME["xrndoc"], apps.BY_NAME["xrnlrn"]
+        self.assertEqual(apps.catalogue_row(doc) | {"versions": None}, {
+            "name": "xrndoc", "group": "life", "runs": ["Phone", "Laptop", "Server"], "repo": "xrndoc",
+            "repoUrl": "https://github.com/Xernnn/xrndoc",
+            "repos": [{"on": None, "repo": "xrndoc", "url": "https://github.com/Xernnn/xrndoc"}],
+            "public": False, "logo": "apps/xrndoc.svg", "service": "xrndoc", "server": "xrndoc",
+            "package": "com.xern.xrndoc", "oldPackage": "com.xern.xrndocs", "web": "/xrndoc/", "versions": None,
+        })
+        self.assertEqual((lrn.repo, lrn.logo, lrn.service, lrn.holds, lrn.web, lrn.package, lrn.old_package),
+                         ("xrnlrn", "apps/xrnlrn.svg", "xrnlrn", "xrnlrn", "/xrnlrn/", "com.xern.xrnlrn", "com.xern.xrncards"))
+        self.assertEqual([a.name for a in apps.APPS if a.old_package], ["xrnlrn", "xrndoc"])
+        self.assertIsNone(apps.catalogue_row(apps.BY_NAME["xrnrule"])["oldPackage"])
+
+    def test_xrnwal_has_a_laptop_page_of_its_own_numbered_apart_from_the_phone_app(self):
+        # Phone only until 16 Dec 2026, when xrnwal-sync began to serve its own page, which the hub
+        # window shows as the Wallet.
+        wal = apps.BY_NAME["xrnwal"]
+        self.assertEqual((wal.group, wal.runs, wal.service, wal.holds, wal.package, wal.web, wal.public),
+                         ("life", ("Phone", "Laptop", "Server"), "xrnwal", "xrnwal", "com.xern.xrnwal", "/xrnwal/", True))
+        self.assertEqual(apps.versions_of(wal), [{"on": "Phone", "version": "2.6.0"}, {"on": "Laptop", "version": "0.8.0"}])
+        row = apps.catalogue_row(wal)
+        self.assertEqual((row["runs"], row["web"], row["oldPackage"]), (["Phone", "Laptop", "Server"], "/xrnwal/", None))
 
     def test_xrnmoni_runs_on_the_childs_devices_with_its_hub_on_the_server(self):
         # Parked until 27 Nov 2026, when it was deployed for the owner's child: an agent on the
@@ -101,6 +131,12 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(machine.BY_NAME["xrnmoni"][:7], ("xrnmoni", "xrnmoni", 5245, "/health", "xrnmoni", True, "xrnmoni.py"))
         self.assertIn("xrnmoni", watcher.service_names()["charts"])
         self.assertIn("xrnmoni", inventory.BY_FILES, "the child's screen time is counted by its files, never read")
+
+    def test_xrnzic_is_two_public_forks_the_server_has_no_part_in(self):
+        zic = apps.BY_NAME["xrnzic"]
+        self.assertEqual((zic.group, zic.runs, zic.service, zic.holds, zic.kept_by, zic.package, zic.public),
+                         ("play", ("Phone", "Laptop"), None, None, None, "com.xern.xrnzic", True))
+        self.assertEqual([r["repo"] for r in apps.repos_of(zic)], ["xrnzic-android", "xrnzic"])
 
     def test_every_app_has_a_version_that_parses(self):
         # Most cards showed no version: only the update channels gave one (2026-11-26).
@@ -126,7 +162,7 @@ class Catalogue(unittest.TestCase):
         # Laptop and Server.
         cal = apps.BY_NAME["xrncal"]
         self.assertEqual((cal.runs, cal.package), (("Phone", "Laptop", "Server"), "com.xern.xrncal"))
-        self.assertEqual(apps.versions_of(cal), [{"on": "Phone", "version": "1.7.1"}, {"on": "Laptop", "version": "1.5.0"}])
+        self.assertEqual(apps.versions_of(cal), [{"on": "Phone", "version": "1.16.0"}, {"on": "Laptop", "version": "1.11.0"}])
         self.assertEqual(apps.repos_of(cal), [
             {"on": "Phone", "repo": "xrncal-android", "url": "https://github.com/Xernnn/xrncal-android"},
             {"on": "Laptop", "repo": "xrncal-desktop", "url": "https://github.com/Xernnn/xrncal-desktop"},
@@ -150,7 +186,9 @@ class Catalogue(unittest.TestCase):
             phone = re.search(r'versionName = "([^"]+)"', f.read())[1]
         with open(os.path.join(support.ROOT, "desktop", "package.json"), encoding="utf-8") as f:
             laptop = json.load(f)["version"]
-        self.assertEqual((phone, laptop), (apps.BY_NAME["xrnhub"].version,) * 2)
+        # One number while they keep step, or one each.
+        shown = {v["on"]: v["version"] for v in apps.versions_of(apps.BY_NAME["xrnhub"])}
+        self.assertEqual((phone, laptop), (shown.get("Phone", shown.get(None)), shown.get("Laptop", shown.get(None))))
 
     def test_the_keyboard_the_monitor_and_the_game_are_listed(self):
         # xrnkey, xrnmoni and xrnlatro joined ~/Documents/Projects on 2026-11-20 and weren't on the page.
@@ -170,7 +208,7 @@ class Catalogue(unittest.TestCase):
             "repoUrl": "https://github.com/Xernnn/xrnloop",
             "repos": [{"on": None, "repo": "xrnloop", "url": "https://github.com/Xernnn/xrnloop"}],
             "public": True, "logo": "apps/xrnloop.svg", "service": "xrnloop", "server": "xrnloop",
-            "package": "com.xern.xrnloop", "web": "/xrnloop/", "versions": None,
+            "package": "com.xern.xrnloop", "oldPackage": None, "web": "/xrnloop/", "versions": None,
         })
         self.assertEqual((ins.repo, ins.logo, ins.service, ins.holds, ins.web, ins.package),
                          ("xrnins", "apps/xrnins.svg", "xrnins", "xrnins", "/xrnins/", None))
@@ -208,6 +246,9 @@ class Catalogue(unittest.TestCase):
             if a.kept_by:  # kept by another service only when it has none of its own
                 self.assertIsNone(a.service, a.name)
         self.assertEqual(apps.server_of(apps.BY_NAME["xrnfit"]), "xrnhub")
+        self.assertEqual(apps.server_of(apps.BY_NAME["xrntool"]), "xrnhub")
+        self.assertEqual(apps.server_of(apps.BY_NAME["xrnwea"]), "xrnhub")
+        self.assertEqual(apps.server_of(apps.BY_NAME["xrnpi"]), "xrnhub")
         # The keyboard has no network: the hub keeps its releases and its words.
         self.assertEqual(apps.server_of(apps.BY_NAME["xrnkey"]), "xrnhub")
 
@@ -228,7 +269,10 @@ class Catalogue(unittest.TestCase):
         queries = re.search(r"<queries>(.*?)</queries>", manifest, re.S)
         self.assertIsNotNone(queries)
         named = set(re.findall(r'<package android:name="([\w.]+)"', queries[1]))
-        self.assertEqual(named, {a.package for a in apps.APPS if a.package} - {"com.xern.xrnhub"})
+        # A renamed app's old package too, while the phone may have it beside the new one.
+        packages = {p for a in apps.APPS for p in (a.package, a.old_package) if p}
+        self.assertEqual(named, packages - {"com.xern.xrnhub"})
+        self.assertLessEqual({"com.xern.xrndocs", "com.xern.xrncards"}, named)
 
     def test_packages_are_the_familys_ids(self):
         for a in apps.APPS:
@@ -390,6 +434,13 @@ class Releasing(unittest.TestCase):
     def test_no_update_folder_is_no_release(self):
         self.assertEqual(self.releases.of("xrnwal-sync"), [])
 
+    def test_a_renamed_service_hands_out_from_its_old_folder_until_its_deploy_moves_it(self):
+        # xrndoc was xrndocs until 2026-12-16; its deploy moves ~/xrndocs-sync to ~/xrndoc-sync.
+        release_files(self.home, "xrndocs-sync", phone={"versionCode": 3, "versionName": "0.1.2"})
+        self.assertEqual(self.releases.of("xrndoc-sync"), [{"kind": "phone", "version": "0.1.2", "code": 3}])
+        release_files(self.home, "xrndoc-sync", phone={"versionCode": 4, "versionName": "0.2.0"})
+        self.assertEqual(self.releases.of("xrndoc-sync"), [{"kind": "phone", "version": "0.2.0", "code": 4}])
+
     def test_a_release_file_that_says_something_odd_is_left_out(self):
         for phone in ("not json", "[1, 2]", {"versionName": "<b>1</b>", "versionCode": 3}, {"versionName": 2},
                       {"versionName": "1.0-beta"}, {"versionName": "1." * 30}):
@@ -466,10 +517,10 @@ class Joining(unittest.TestCase):
         self.assertTrue(xrnhome["public"])
         self.assertEqual(xrnhome["web"], "/xrnhome/")
         self.assertEqual(xrnhome["package"], "com.xern.xrnhome")
-        self.assertEqual(xrnhome["versions"], [{"on": None, "version": "1.6.0"}])
+        self.assertEqual(xrnhome["versions"], [{"on": None, "version": "1.12.0"}])
         self.assertEqual(xrnhome["repos"], [{"on": None, "repo": "xrnhome", "url": "https://github.com/Xernnn/xrnhome"}])
         cal = next(a for a in doc["apps"] if a["name"] == "xrncal")
-        self.assertEqual([(v["on"], v["version"]) for v in cal["versions"]], [("Phone", "1.7.1"), ("Laptop", "1.5.0")])
+        self.assertEqual([(v["on"], v["version"]) for v in cal["versions"]], [("Phone", "1.16.0"), ("Laptop", "1.11.0")])
         self.assertEqual([r["repo"] for r in cal["repos"]], ["xrncal-android", "xrncal-desktop"])
         self.assertEqual(cal["repoUrl"], "https://github.com/Xernnn/xrncal-desktop")
 
@@ -545,11 +596,11 @@ class Joining(unittest.TestCase):
         self.assertIsNone(by["xrnmail"]["laptop"])  # not heard from
 
     def test_a_laptop_report_is_read_only_for_apps_on_the_laptop_and_only_as_versions(self):
-        self.laptop_says("xrnwal", {"version": "1.3.0"})  # a phone app: nothing on the laptop to say
+        self.laptop_says("xrnchips", {"version": "1.3.0"})  # a phone app: nothing on the laptop to say
         self.laptop_says("xrnsheet", {"version": "<b>9</b>", "running": ["x", 3]})
         self.laptop_says("xrnmail", {"version": None, "running": ["1.2.9"]})
         _, by = self.build()
-        self.assertIsNone(by["xrnwal"]["laptop"])
+        self.assertIsNone(by["xrnchips"]["laptop"])
         self.assertIsNone(by["xrnsheet"]["laptop"])
         self.assertEqual(by["xrnmail"]["laptop"], {"version": None, "running": ["1.2.9"], "at": NOW - 300})
 
@@ -601,6 +652,15 @@ class Joining(unittest.TestCase):
         _, by = self.build()
         self.assertEqual(by["xrnkey"]["lastIn"], NOW - 90)
 
+    def test_the_piano_is_heard_from_through_its_recordings(self):
+        from hublib import piano
+
+        text = b"xrnpi 2\nA made-up tune\nwith piano\n0 60 80\n400 60 0\n"
+        data = base64.b64encode(gzip.compress(text)).decode()
+        piano.write(self.log.db(USER), {"id": "001700000000000", "data": data}, (NOW - 40) * 1000)
+        _, by = self.build()
+        self.assertEqual(by["xrnpi"]["lastIn"], NOW - 40)
+
     def test_the_keyboards_release_is_the_one_the_hub_keeps(self):
         data = os.path.join(self.root, "data")
         page = apps.AppsPage(self.home, clock=lambda: NOW, hub_data=data)
@@ -639,7 +699,7 @@ class Joining(unittest.TestCase):
                 self.assertNotIn(key, row, row["name"])
         self.assertTrue(by["xrnloop"]["up"])
         self.assertEqual(by["xrnhome"]["released"][0]["version"], "1.1.0")
-        self.assertEqual(by["xrnhome"]["versions"], [{"on": None, "version": "1.6.0"}])  # the catalogue's, for anyone
+        self.assertEqual(by["xrnhome"]["versions"], [{"on": None, "version": "1.12.0"}])  # the catalogue's, for anyone
 
     def test_before_the_monitor_has_looked_everything_reads_as_unknown(self):
         self.watcher.current, self.watcher.data = {}, None
@@ -832,7 +892,7 @@ class Endpoint(unittest.TestCase):
         for path in ("/api/apps", "/xrnhub/api/apps"):
             status, body = self.call(path)
             self.assertEqual(status, 200, path)
-            self.assertEqual(len(json.loads(body)["apps"]), 23, path)
+            self.assertEqual(len(json.loads(body)["apps"]), 27, path)
 
     def test_the_owner_sees_the_live_state(self):
         by = {a["name"]: a for a in json.loads(self.call("/api/apps")[1])["apps"]}
@@ -843,7 +903,7 @@ class Endpoint(unittest.TestCase):
         self.assertEqual(by["xrnwal"]["records"], 1)
         self.assertIsNotNone(by["xrnwal"]["lastIn"])
         self.assertEqual([r["version"] for r in by["xrnrule"]["released"]], ["0.2.16", "2.3.6"])
-        self.assertEqual([(v["on"], v["version"]) for v in by["xrnrule"]["versions"]], [("Phone", "0.11.1"), ("Browser", "2.3.16")])
+        self.assertEqual([(v["on"], v["version"]) for v in by["xrnrule"]["versions"]], [("Phone", "0.15.2"), ("Laptop", "0.16.1"), ("Browser", "2.5.2")])
         self.assertIsNone(by["xrnhub"]["records"])  # its own records belong to the apps that send them
 
     def test_a_second_account_sees_no_live_state(self):

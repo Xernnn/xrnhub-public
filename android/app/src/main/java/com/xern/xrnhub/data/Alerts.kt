@@ -31,8 +31,39 @@ fun refusedAlert(said: String?): Alert =
 @Serializable
 data class AlertBook(val open: List<String> = emptyList(), val misses: Int = 0, val heardAt: Long = 0)
 
-/** One notification to post, or to replace if its key is already showing. */
-data class Alert(val key: String, val title: String, val text: String, val loud: Boolean)
+/**
+ * One notification to post, or to replace if its key is already showing. [place] is where a tap goes,
+ * as [Place] writes it; empty opens the app as it was left.
+ */
+data class Alert(val key: String, val title: String, val text: String, val loud: Boolean, val place: String = "")
+
+/** Somewhere in the app: a section of the Server tab, with a service within Services, or Settings. */
+data class Place(val section: String, val service: String? = null) {
+    override fun toString() = if (service == null) section else "$section/$service"
+
+    companion object {
+        const val SETTINGS = "settings"
+        private val PLACE = Regex("(overview|services|data|settings)|services/([a-z][a-z0-9-]{0,40})")
+
+        /** [text] read back, or null for what isn't a place: another app can start this one with anything. */
+        fun of(text: String?): Place? {
+            val found = PLACE.matchEntire(text ?: return null) ?: return null
+            val service = found.groupValues[2]
+            return if (service.isEmpty()) Place(text) else Place("services", service)
+        }
+    }
+}
+
+/** Where the problem called [key] is shown: its service's page, the backups on Data, or else the Overview. */
+private fun placeOf(key: String): String {
+    if (key == KEY_BLOCKED) return Place.SETTINGS // what of Android's stops the checks is listed there
+    return when (key.substringBefore('|')) {
+        "down", "funnel", "unsupervised" -> Place("services", key.substringAfter('|'))
+        "supervisor" -> Place("services")
+        "backup", "disk" -> Place("data")
+        else -> Place("overview")
+    }.toString()
+}
 
 class AlertTurn(val book: AlertBook, val alerts: List<Alert>)
 
@@ -45,7 +76,7 @@ private fun clearedAlert(key: String): Alert {
         KEY_BLOCKED -> "Server checks are back"
         else -> clearedWords(key.substringBefore('|'), key.substringAfter('|'))
     }
-    return Alert(key, title, "", loud = false)
+    return Alert(key, title, "", loud = false, placeOf(key))
 }
 
 /**
@@ -54,9 +85,9 @@ private fun clearedAlert(key: String): Alert {
  * answer, which the monitor's last sample is measured against: the old phone's clock can drift.
  */
 fun heardFrom(book: AlertBook, doc: NowDoc, nowMs: Long, serverMs: Long = nowMs): AlertTurn {
-    val wrong = doc.problems.associate { keyOf(it) to Alert(keyOf(it), alertWords(it), it.detail, loud = true) }.toMutableMap()
+    val wrong = doc.problems.associate { keyOf(it) to Alert(keyOf(it), alertWords(it), it.detail, loud = true, placeOf(keyOf(it))) }.toMutableMap()
     doc.at?.takeIf { serverMs - it > GONE_QUIET_MS }?.let {
-        wrong[KEY_QUIET] = Alert(KEY_QUIET, "Monitor has gone quiet", "Last sample ${moment(it / 1000.0)}", loud = true)
+        wrong[KEY_QUIET] = Alert(KEY_QUIET, "Monitor has gone quiet", "Last sample ${moment(it / 1000.0)}", loud = true, placeOf(KEY_QUIET))
     }
     val news = wrong.filterKeys { it !in book.open }.values
     val over = book.open.filter { it !in wrong }.map(::clearedAlert)
@@ -70,7 +101,7 @@ fun heardFrom(book: AlertBook, doc: NowDoc, nowMs: Long, serverMs: Long = nowMs)
 fun notAsked(book: AlertBook, nowMs: Long): AlertTurn {
     val tooLong = book.heardAt > 0 && nowMs - book.heardAt > BLOCKED_TOO_LONG_MS
     if (!tooLong || KEY_BLOCKED in book.open) return AlertTurn(book, emptyList())
-    val alert = Alert(KEY_BLOCKED, "Android is blocking server checks", "Last got through ${moment(book.heardAt / 1000.0)}", loud = true)
+    val alert = Alert(KEY_BLOCKED, "Android is blocking server checks", "Last got through ${moment(book.heardAt / 1000.0)}", loud = true, placeOf(KEY_BLOCKED))
     return AlertTurn(book.copy(open = book.open + KEY_BLOCKED), listOf(alert))
 }
 
@@ -81,6 +112,6 @@ fun notHeard(book: AlertBook): AlertTurn {
     val since = if (book.heardAt > 0) "Last heard from ${moment(book.heardAt / 1000.0)}" else ""
     return AlertTurn(
         next.copy(open = book.open + KEY_CUT_OFF),
-        listOf(Alert(KEY_CUT_OFF, "Can't reach the server", since, loud = true)),
+        listOf(Alert(KEY_CUT_OFF, "Can't reach the server", since, loud = true, placeOf(KEY_CUT_OFF))),
     )
 }

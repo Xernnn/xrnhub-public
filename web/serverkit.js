@@ -68,8 +68,8 @@ const LOGOS = {
   xrnmark: "apps/xrnmark.svg",
   xrnmoni: "apps/xrnmoni.svg",
   xrndrop: "apps/xrndrop.svg",
-  xrndocs: "apps/xrndocs.svg",
-  xrncards: "apps/xrncards.svg",
+  xrndoc: "apps/xrndoc.svg",
+  xrnlrn: "apps/xrnlrn.svg",
   xrnfit: "apps/xrnfit.svg",
   xrnhub: "icon.svg",
   tailscale: "apps/tailscale.svg",
@@ -96,6 +96,7 @@ const WORDS = {
   supervisor: (i) => (i.detail ? "More than one runsvdir" : "No runsvdir: stopped services stay stopped"),
   unsupervised: (i) => `${titled(i.target)} is running unsupervised`,
   funnel: (i) => `${titled(i.target)} off the internet`,
+  laptop: (i) => i.title || "Backup problem", // hublib/laptop.py names them
 };
 const PAST = {
   ...WORDS,

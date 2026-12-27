@@ -8,22 +8,24 @@
     <!-- To ask, once, that the server checks' jobs are never held back (data/OemAutostart.kt). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- xrnkey has no network, so its updates come through here (data/KeyboardUpdate.kt): installing
+    <!-- xrnkey and xrnpi have no network, so their updates come through here (data/KeyboardUpdate.kt): installing
          them, and from Android 12 on, once this app installed it, without asking each time. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- xrnkey's own permission for its personal words (data/KeyboardWords.kt). It's a signature
          permission that xrnkey grants this app's certificate by name, so nothing else gets it. -->
     <uses-permission android:name="com.xern.xrnkey.permission.SYNC_WORDS" />
-    <!-- The same for searching xrnmail's mail and xrnnote's notes from the Search tab, and opening what
-         was found. -->
+    <!-- xrnpi's for its recordings (data/PianoTakes.kt), granted the same way. -->
+    <uses-permission android:name="com.xern.xrnpi.permission.SYNC_TAKES" />
+    <!-- The same for searching xrnmail's mail and xrnnote's notes from Search, and opening what was
+         found. -->
     <uses-permission android:name="com.xern.xrnmail.permission.SEARCH" />
     <uses-permission android:name="com.xern.xrnnote.permission.SEARCH" />
 
     <!-- The Apps page shows the version of each of the family's apps on this phone. Android 11 on
          hides other packages from an app that doesn't name them here (tests/test_apps.py checks
          this list against the catalogue on the server). The two providers are the phone's own mail and
-         notes, which the Search tab asks (data/DeviceSearch.kt). -->
+         notes, which Search asks (data/DeviceSearch.kt). -->
     <queries>
         <package android:name="com.xern.xrncal" />
         <package android:name="com.xern.xrnloop" />
@@ -37,6 +39,14 @@
         <package android:name="com.xern.xrnchips" />
         <package android:name="com.xern.xrnkey" />
         <package android:name="com.xern.xrndrop" />
+        <package android:name="com.xern.xrndoc" />
+        <package android:name="com.xern.xrnlrn" />
+        <package android:name="com.xern.xrntool" />
+        <package android:name="com.xern.xrnwea" />
+        <package android:name="com.xern.xrnpi" />
+        <package android:name="com.xern.xrnzic" />
+        <!-- xrndoc's and xrnlrn's ids until 2026-12-16. Each old app stays installed beside the new
+             one until that has synced; these go once they are removed. -->
         <package android:name="com.xern.xrndocs" />
         <package android:name="com.xern.xrncards" />
         <provider android:authorities="com.xern.xrnmail.search" />

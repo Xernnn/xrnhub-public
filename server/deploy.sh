@@ -36,9 +36,9 @@ if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 echo "Testing first..."
-if ! (cd "$REPO/tests" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_search >/dev/null 2>&1); then
+if ! (cd "$REPO/tests" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_piano test_search test_stuck test_weather test_wx >/dev/null 2>&1); then
     echo "The tests failed, so nothing was changed. Run them for details:" >&2
-    echo "    cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_search" >&2
+    echo "    cd tests && python3 -m unittest test_health test_ical test_daybook test_rules test_review test_monitor test_server test_api test_apps test_keyboard test_piano test_search test_stuck test_weather test_wx" >&2
     exit 1
 fi
 

@@ -166,4 +166,22 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     account TEXT NOT NULL, thread TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY(account, thread));
     """,
+    # 15
+    r"""ALTER TABLE messages ADD COLUMN screened INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE known_senders(account TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY(account, address)) WITHOUT ROWID;
+  INSERT OR IGNORE INTO known_senders SELECT account, lower(trim(from_address)) FROM messages WHERE bin = 0 AND trim(from_address) != '';
+  INSERT OR IGNORE INTO known_senders
+    SELECT m.account, lower(trim(json_extract(j.value, '$.address'))) FROM messages m, json_each(m.to_json) j
+    WHERE EXISTS (SELECT 1 FROM json_each(m.labels) l WHERE l.value = '\Sent') AND trim(coalesce(json_extract(j.value, '$.address'), '')) != '';
+  INSERT OR IGNORE INTO known_senders
+    SELECT m.account, lower(trim(json_extract(j.value, '$.address'))) FROM messages m, json_each(m.cc_json) j
+    WHERE EXISTS (SELECT 1 FROM json_each(m.labels) l WHERE l.value = '\Sent') AND trim(coalesce(json_extract(j.value, '$.address'), '')) != '';
+  DROP INDEX messages_visible;
+  CREATE INDEX messages_visible ON messages(release_at, account, labels, summary, screened, seen, thread) WHERE hidden = 0 AND bin = 0;
+  DROP INDEX messages_unread;
+  CREATE INDEX messages_unread ON messages(in_inbox, release_at, bin, focus, arrived, account, thread, summary, screened) WHERE seen = 0 AND hidden = 0;
+  CREATE INDEX messages_screened ON messages(account, from_address) WHERE screened = 1;
+  DROP INDEX messages_kind;
+  CREATE INDEX messages_kind ON messages(kind, release_at, bin, hidden, seen, account, thread, screened);
+    """,
 ]

@@ -1,0 +1,1083 @@
+{
+ "about": [
+  "What each holding is worth (docs/next.md part 6), for the phone (HoldingsTest), the page",
+  "(web/test/holdings.test.mjs) and xrnhub to check against: the wallet below, and on each day each",
+  "holding's units held (lots on or before the day), the latest price on or before the day and its",
+  "day, the value (units x price x 100 in floating point, then a half away from zero) in the price's",
+  "currency, the value in the base at the wallet's rates, the cost (lots' cents, a sale's proceeds",
+  "taken off) and the gain over the cost in the base; a valued holding's latest value on or before",
+  "the day. worth is net worth by kind at the end of each day, holdings only (the wallet has no",
+  "accounts): archived holdings and those not in the total don't count. Units are text, as the copy",
+  "keeps them; 11.25 units at 90.02 is 101272 cents in floating point, not the 101273 a decimal",
+  "sum would make, and every app must say 101272."
+ ],
+ "wallet": {
+  "version": 4,
+  "settings": "{\"baseCurrency\": \"AUD\"}",
+  "rates": [
+   {
+    "code": "USD",
+    "rate": 1.5,
+    "sort": 0
+   }
+  ],
+  "accounts": [],
+  "bills": [],
+  "holdings": [
+   {
+    "id": 11,
+    "name": "Index fund",
+    "kind": 0,
+    "symbol": "VAS.AX",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 0,
+    "note": ""
+   },
+   {
+    "id": 12,
+    "name": "Coins",
+    "kind": 1,
+    "symbol": "BTC",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 1,
+    "note": ""
+   },
+   {
+    "id": 13,
+    "name": "Super",
+    "kind": 2,
+    "symbol": "",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 2,
+    "note": ""
+   },
+   {
+    "id": 14,
+    "name": "Flat",
+    "kind": 3,
+    "symbol": "",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 3,
+    "note": "Half share"
+   },
+   {
+    "id": 15,
+    "name": "Car",
+    "kind": 4,
+    "symbol": "",
+    "currency": "USD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 4,
+    "note": ""
+   },
+   {
+    "id": 16,
+    "name": "Watch",
+    "kind": 5,
+    "symbol": "",
+    "currency": "AUD",
+    "includeInTotal": false,
+    "archived": false,
+    "sort": 5,
+    "note": ""
+   },
+   {
+    "id": 17,
+    "name": "Old shares",
+    "kind": 0,
+    "symbol": "OLD.AX",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": true,
+    "sort": 6,
+    "note": ""
+   },
+   {
+    "id": 18,
+    "name": "New fund",
+    "kind": 0,
+    "symbol": "NEW.AX",
+    "currency": "AUD",
+    "includeInTotal": true,
+    "archived": false,
+    "sort": 7,
+    "note": ""
+   }
+  ],
+  "lots": [
+   {
+    "id": 101,
+    "holdingId": 11,
+    "epochDay": 20697,
+    "units": "10",
+    "cents": 95000,
+    "billId": 501
+   },
+   {
+    "id": 102,
+    "holdingId": 11,
+    "epochDay": 20727,
+    "units": "2.5",
+    "cents": 24000,
+    "billId": null
+   },
+   {
+    "id": 103,
+    "holdingId": 11,
+    "epochDay": 20758,
+    "units": "-1.25",
+    "cents": -12000,
+    "billId": 502
+   },
+   {
+    "id": 104,
+    "holdingId": 12,
+    "epochDay": 20680,
+    "units": "0.015",
+    "cents": 150000,
+    "billId": null
+   },
+   {
+    "id": 105,
+    "holdingId": 17,
+    "epochDay": 20458,
+    "units": "100",
+    "cents": 50000,
+    "billId": null
+   },
+   {
+    "id": 106,
+    "holdingId": 18,
+    "epochDay": 20777,
+    "units": "4",
+    "cents": 40000,
+    "billId": null
+   }
+  ],
+  "valuations": [
+   {
+    "holdingId": 13,
+    "epochDay": 20635,
+    "valueCents": 8500000
+   },
+   {
+    "holdingId": 13,
+    "epochDay": 20727,
+    "valueCents": 8710000
+   },
+   {
+    "holdingId": 14,
+    "epochDay": 20513,
+    "valueCents": 42000000
+   },
+   {
+    "holdingId": 14,
+    "epochDay": 20711,
+    "valueCents": 43500000
+   },
+   {
+    "holdingId": 15,
+    "epochDay": 20574,
+    "valueCents": 1800000
+   },
+   {
+    "holdingId": 15,
+    "epochDay": 20787,
+    "valueCents": 1550000
+   },
+   {
+    "holdingId": 16,
+    "epochDay": 20485,
+    "valueCents": 120000
+   }
+  ],
+  "prices": [
+   {
+    "symbol": "BTC",
+    "epochDay": 20666,
+    "price": 60000.0,
+    "currency": "USD"
+   },
+   {
+    "symbol": "BTC",
+    "epochDay": 20757,
+    "price": 70000.5,
+    "currency": "USD"
+   },
+   {
+    "symbol": "BTC",
+    "epochDay": 20803,
+    "price": 66666.67,
+    "currency": "USD"
+   },
+   {
+    "symbol": "OLD.AX",
+    "epochDay": 20634,
+    "price": 5.5,
+    "currency": "AUD"
+   },
+   {
+    "symbol": "VAS.AX",
+    "epochDay": 20697,
+    "price": 95.0,
+    "currency": "AUD"
+   },
+   {
+    "symbol": "VAS.AX",
+    "epochDay": 20726,
+    "price": 96.4,
+    "currency": "AUD"
+   },
+   {
+    "symbol": "VAS.AX",
+    "epochDay": 20756,
+    "price": 98.1,
+    "currency": "AUD"
+   },
+   {
+    "symbol": "VAS.AX",
+    "epochDay": 20784,
+    "price": 90.02,
+    "currency": "AUD"
+   },
+   {
+    "symbol": "VAS.AX",
+    "epochDay": 20802,
+    "price": 101.37,
+    "currency": "AUD"
+   }
+  ]
+ },
+ "values": [
+  {
+   "holdingId": 11,
+   "day": "2026-08-14",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-08-14",
+   "units": "0",
+   "price": 60000.0,
+   "priceDay": "2026-08-01",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-08-14",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-07-01",
+   "currency": "AUD",
+   "valueCents": 8500000,
+   "valueBaseCents": 8500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-08-14",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-03-01",
+   "currency": "AUD",
+   "valueCents": 42000000,
+   "valueBaseCents": 42000000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-08-14",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-05-01",
+   "currency": "USD",
+   "valueCents": 1800000,
+   "valueBaseCents": 2700000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-08-14",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-08-14",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-08-14",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-08-31",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-08-31",
+   "units": "0.015",
+   "price": 60000.0,
+   "priceDay": "2026-08-01",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 90000,
+   "valueBaseCents": 135000,
+   "costCents": 150000,
+   "gainBaseCents": -15000
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-08-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-07-01",
+   "currency": "AUD",
+   "valueCents": 8500000,
+   "valueBaseCents": 8500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-08-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-03-01",
+   "currency": "AUD",
+   "valueCents": 42000000,
+   "valueBaseCents": 42000000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-08-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-05-01",
+   "currency": "USD",
+   "valueCents": 1800000,
+   "valueBaseCents": 2700000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-08-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-08-31",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-08-31",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-09-30",
+   "units": "10",
+   "price": 96.4,
+   "priceDay": "2026-09-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 96400,
+   "valueBaseCents": 96400,
+   "costCents": 95000,
+   "gainBaseCents": 1400
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-09-30",
+   "units": "0.015",
+   "price": 60000.0,
+   "priceDay": "2026-08-01",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 90000,
+   "valueBaseCents": 135000,
+   "costCents": 150000,
+   "gainBaseCents": -15000
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-09-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-07-01",
+   "currency": "AUD",
+   "valueCents": 8500000,
+   "valueBaseCents": 8500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-09-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-09-15",
+   "currency": "AUD",
+   "valueCents": 43500000,
+   "valueBaseCents": 43500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-09-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-05-01",
+   "currency": "USD",
+   "valueCents": 1800000,
+   "valueBaseCents": 2700000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-09-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-09-30",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-09-30",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-10-31",
+   "units": "12.5",
+   "price": 98.1,
+   "priceDay": "2026-10-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 122625,
+   "valueBaseCents": 122625,
+   "costCents": 119000,
+   "gainBaseCents": 3625
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-10-31",
+   "units": "0.015",
+   "price": 70000.5,
+   "priceDay": "2026-10-31",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 105001,
+   "valueBaseCents": 157502,
+   "costCents": 150000,
+   "gainBaseCents": 7502
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-10-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-10-01",
+   "currency": "AUD",
+   "valueCents": 8710000,
+   "valueBaseCents": 8710000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-10-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-09-15",
+   "currency": "AUD",
+   "valueCents": 43500000,
+   "valueBaseCents": 43500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-10-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-05-01",
+   "currency": "USD",
+   "valueCents": 1800000,
+   "valueBaseCents": 2700000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-10-31",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-10-31",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-10-31",
+   "units": "0",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-11-27",
+   "units": "11.25",
+   "price": 90.02,
+   "priceDay": "2026-11-27",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 101272,
+   "valueBaseCents": 101272,
+   "costCents": 107000,
+   "gainBaseCents": -5728
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-11-27",
+   "units": "0.015",
+   "price": 70000.5,
+   "priceDay": "2026-10-31",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 105001,
+   "valueBaseCents": 157502,
+   "costCents": 150000,
+   "gainBaseCents": 7502
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-11-27",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-10-01",
+   "currency": "AUD",
+   "valueCents": 8710000,
+   "valueBaseCents": 8710000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-11-27",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-09-15",
+   "currency": "AUD",
+   "valueCents": 43500000,
+   "valueBaseCents": 43500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-11-27",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-05-01",
+   "currency": "USD",
+   "valueCents": 1800000,
+   "valueBaseCents": 2700000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-11-27",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-11-27",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-11-27",
+   "units": "4",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": 40000,
+   "gainBaseCents": -40000
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-11-30",
+   "units": "11.25",
+   "price": 90.02,
+   "priceDay": "2026-11-27",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 101272,
+   "valueBaseCents": 101272,
+   "costCents": 107000,
+   "gainBaseCents": -5728
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-11-30",
+   "units": "0.015",
+   "price": 70000.5,
+   "priceDay": "2026-10-31",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 105001,
+   "valueBaseCents": 157502,
+   "costCents": 150000,
+   "gainBaseCents": 7502
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-11-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-10-01",
+   "currency": "AUD",
+   "valueCents": 8710000,
+   "valueBaseCents": 8710000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-11-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-09-15",
+   "currency": "AUD",
+   "valueCents": 43500000,
+   "valueBaseCents": 43500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-11-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-11-30",
+   "currency": "USD",
+   "valueCents": 1550000,
+   "valueBaseCents": 2325000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-11-30",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-11-30",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-11-30",
+   "units": "4",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": 40000,
+   "gainBaseCents": -40000
+  },
+  {
+   "holdingId": 11,
+   "day": "2026-12-17",
+   "units": "11.25",
+   "price": 101.37,
+   "priceDay": "2026-12-15",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 114041,
+   "valueBaseCents": 114041,
+   "costCents": 107000,
+   "gainBaseCents": 7041
+  },
+  {
+   "holdingId": 12,
+   "day": "2026-12-17",
+   "units": "0.015",
+   "price": 66666.67,
+   "priceDay": "2026-12-16",
+   "valuedOn": null,
+   "currency": "USD",
+   "valueCents": 100000,
+   "valueBaseCents": 150000,
+   "costCents": 150000,
+   "gainBaseCents": 0
+  },
+  {
+   "holdingId": 13,
+   "day": "2026-12-17",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-10-01",
+   "currency": "AUD",
+   "valueCents": 8710000,
+   "valueBaseCents": 8710000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 14,
+   "day": "2026-12-17",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-09-15",
+   "currency": "AUD",
+   "valueCents": 43500000,
+   "valueBaseCents": 43500000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 15,
+   "day": "2026-12-17",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-11-30",
+   "currency": "USD",
+   "valueCents": 1550000,
+   "valueBaseCents": 2325000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 16,
+   "day": "2026-12-17",
+   "units": null,
+   "price": null,
+   "priceDay": null,
+   "valuedOn": "2026-02-01",
+   "currency": "AUD",
+   "valueCents": 120000,
+   "valueBaseCents": 120000,
+   "costCents": null,
+   "gainBaseCents": null
+  },
+  {
+   "holdingId": 17,
+   "day": "2026-12-17",
+   "units": "100",
+   "price": 5.5,
+   "priceDay": "2026-06-30",
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 55000,
+   "valueBaseCents": 55000,
+   "costCents": 50000,
+   "gainBaseCents": 5000
+  },
+  {
+   "holdingId": 18,
+   "day": "2026-12-17",
+   "units": "4",
+   "price": null,
+   "priceDay": null,
+   "valuedOn": null,
+   "currency": "AUD",
+   "valueCents": 0,
+   "valueBaseCents": 0,
+   "costCents": 40000,
+   "gainBaseCents": -40000
+  }
+ ],
+ "worth": [
+  {
+   "day": "2026-08-14",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 0,
+    "crypto": 0,
+    "super": 8500000,
+    "property": 42000000,
+    "vehicle": 2700000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-08-31",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 0,
+    "crypto": 135000,
+    "super": 8500000,
+    "property": 42000000,
+    "vehicle": 2700000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-09-30",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 96400,
+    "crypto": 135000,
+    "super": 8500000,
+    "property": 43500000,
+    "vehicle": 2700000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-10-31",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 122625,
+    "crypto": 157502,
+    "super": 8710000,
+    "property": 43500000,
+    "vehicle": 2700000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-11-27",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 101272,
+    "crypto": 157502,
+    "super": 8710000,
+    "property": 43500000,
+    "vehicle": 2700000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-11-30",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 101272,
+    "crypto": 157502,
+    "super": 8710000,
+    "property": 43500000,
+    "vehicle": 2325000,
+    "other": 0
+   }
+  },
+  {
+   "day": "2026-12-17",
+   "byKind": {
+    "accounts": 0,
+    "people": 0,
+    "shares": 114041,
+    "crypto": 150000,
+    "super": 8710000,
+    "property": 43500000,
+    "vehicle": 2325000,
+    "other": 0
+   }
+  }
+ ]
+}

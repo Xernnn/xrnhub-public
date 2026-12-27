@@ -49,7 +49,7 @@ cat > "$DESKTOP_DIR/${APP_ID}.desktop" <<DESKTOP
 Type=Application
 Name=xrnhub
 GenericName=Home server
-Comment=The home server's pages in one window: the hub, habits, blocks, home, insta, photos, notes, documents and cards
+Comment=The home server's pages in one window: the hub, habits, blocks, home, insta, photos, notes, documents, cards and wallet
 Exec=env NO_CLEANUP=1 "TMPDIR=${UNPACK_DIR}" "${TARGET}" --appimage-extract-and-run
 Icon=${ICON_DIR}/${APP_ID}.png
 Terminal=false

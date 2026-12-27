@@ -8,6 +8,7 @@ import com.xern.xrnhub.data.KEY_CUT_OFF
 import com.xern.xrnhub.data.KEY_QUIET
 import com.xern.xrnhub.data.KEY_REFUSED
 import com.xern.xrnhub.data.NowDoc
+import com.xern.xrnhub.data.Place
 import com.xern.xrnhub.data.alertWords
 import com.xern.xrnhub.data.heardFrom
 import com.xern.xrnhub.data.notAsked
@@ -80,6 +81,38 @@ class AlertsTest {
         assertEquals("Server: more than one runsvdir", alertWords(Incident("supervisor", "phone", detail = "2 running")))
         assertEquals("xrnloop is running unsupervised", alertWords(Incident("unsupervised", "xrnloop", detail = "pid 8474")))
         assertEquals("xrncal is supervised again", heardFrom(heardFrom(AlertBook(), doc(Incident("unsupervised", "calendar")), now).book, doc(), now).alerts.single().title)
+    }
+
+    @Test fun the_laptops_backup_problems_are_said_once_each_and_when_they_end() {
+        val drill = Incident("laptop", "drill", detail = "1 of 9", title = "Restore drill failed")
+        val quiet = Incident("laptop", "quiet", detail = "2 days ago", title = "Laptop has gone quiet")
+        val first = heardFrom(AlertBook(), doc(drill, quiet), now)
+        assertEquals(listOf("Restore drill failed" to "1 of 9", "Laptop has gone quiet" to "2 days ago"), first.alerts.map { it.title to it.text })
+        assertTrue(first.alerts.all { it.loud })
+        // Its words change (a day more), it isn't said again.
+        val second = heardFrom(first.book, doc(drill.copy(detail = "2 of 9"), quiet.copy(detail = "3 days ago")), now)
+        assertEquals(emptyList<Any>(), second.alerts)
+        assertEquals(listOf("Backup problem is over", "Laptop is back"), heardFrom(second.book, doc(), now).alerts.map { it.title })
+    }
+
+    @Test fun a_tap_goes_to_what_the_alert_is_about() {
+        fun place(vararg problems: Incident) = heardFrom(AlertBook(), doc(*problems), now).alerts.single().place
+        for (kind in listOf("down", "funnel", "unsupervised")) assertEquals("services/xrnrule", place(Incident(kind, "xrnrule")))
+        assertEquals("services", place(Incident("supervisor", "phone")))
+        assertEquals("data", place(Incident("backup", "xrnloop")))
+        assertEquals("data", place(Incident("disk", "phone")))
+        for (other in listOf(cable, Incident("tailscale", "network"), Incident("laptop", "drill"), Incident("later", "x"))) assertEquals("overview", place(other))
+        // The note that it's over goes to the same page.
+        assertEquals("services/xrnrule", heardFrom(heardFrom(AlertBook(), doc(rule), now).book, doc(), now).alerts.single().place)
+        assertEquals("overview", notHeard(notHeard(AlertBook()).book).alerts.single().place)
+        assertEquals("settings", notAsked(AlertBook(heardAt = now), now + 7 * 3_600_000).alerts.single().place)
+        assertEquals("", refusedAlert(null).place)
+    }
+
+    @Test fun only_a_place_in_the_app_is_read_as_one() {
+        assertEquals(Place("services", "xrnrule"), Place.of("services/xrnrule"))
+        for (text in listOf("overview", "services", "data", "settings")) assertEquals(Place(text), Place.of(text))
+        for (text in listOf(null, "", "elsewhere", "data/xrnrule", "services/", "services/../x", "services/a b")) assertEquals(text, null, Place.of(text))
     }
 
     @Test fun one_missed_check_is_not_an_outage() {

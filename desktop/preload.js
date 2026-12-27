@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('xrnhub', {
   signIn: form => ipcRenderer.invoke('xrnhub:sign-in', form),
   retry: () => ipcRenderer.invoke('xrnhub:retry'),
   panel: name => ipcRenderer.invoke('xrnhub:panel', name),
+  find: (text, back) => ipcRenderer.invoke('xrnhub:find', text, back),
+  closeFind: () => ipcRenderer.invoke('xrnhub:find-close'),
   signOut: () => ipcRenderer.invoke('xrnhub:sign-out'),
   /** Calls `listener` with each new state; returns the way to stop. */
   onChange: listener => {

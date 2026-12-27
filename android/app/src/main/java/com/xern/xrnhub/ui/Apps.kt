@@ -54,11 +54,15 @@ import com.xern.xrnhub.data.Install
 import com.xern.xrnhub.data.KEYBOARD
 import com.xern.xrnhub.data.KeyboardRelease
 import com.xern.xrnhub.data.KeyboardUpdater
+import com.xern.xrnhub.data.PIANO
+import com.xern.xrnhub.data.PianoUpdater
 import com.xern.xrnhub.data.WordsLift
 import com.xern.xrnhub.data.WordsSync
 import com.xern.xrnhub.data.appsInOrder
 import com.xern.xrnhub.data.factsOf
+import com.xern.xrnhub.data.installedOf
 import com.xern.xrnhub.data.newerRelease
+import com.xern.xrnhub.data.packagesOf
 import com.xern.xrnhub.data.Tap
 import com.xern.xrnhub.data.readyWords
 import com.xern.xrnhub.data.tapDoes
@@ -84,9 +88,13 @@ private fun appLogo(name: String): Int? = when (name) {
     "xrnmark" -> R.drawable.logo_xrnmark
     "xrnmoni" -> R.drawable.logo_xrnmoni
     "xrndrop" -> R.drawable.logo_xrndrop
-    "xrndocs" -> R.drawable.logo_xrndocs
-    "xrncards" -> R.drawable.logo_xrncards
+    "xrndoc" -> R.drawable.logo_xrndoc
+    "xrnlrn" -> R.drawable.logo_xrnlrn
     "xrnkey" -> R.drawable.logo_xrnkey
+    "xrntool" -> R.drawable.logo_xrntool
+    "xrnwea" -> R.drawable.logo_xrnwea
+    "xrnpi" -> R.drawable.logo_xrnpi
+    "xrnzic" -> R.drawable.logo_xrnzic
     "xrnsheet" -> R.drawable.logo_xrnsheet
     "xrnins" -> R.drawable.logo_xrnins
     "xrnchips" -> R.drawable.logo_xrnchips
@@ -133,9 +141,9 @@ fun AppsPage() {
     // Read again each time the app comes back to the front: an update may have gone in meanwhile.
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes += 1 }
-    val packages = doc.value?.apps?.mapNotNull { it.packageName }.orEmpty()
-    // And once the keyboard update this app installs has gone in, which needn't leave the app.
-    LaunchedEffect(packages, resumes, KeyboardUpdater.putIn) {
+    val packages = doc.value?.apps?.let(::packagesOf).orEmpty()
+    // And once an update this app installs has gone in, which needn't leave the app.
+    LaunchedEffect(packages, resumes, KeyboardUpdater.putIn, PianoUpdater.putIn) {
         installed = withContext(Dispatchers.IO) { installedOn(context.packageManager, packages) }
     }
     val data = doc.value ?: return Waiting(doc.failed)
@@ -146,18 +154,23 @@ fun AppsPage() {
         model.keyboardOffer, KeyboardUpdater.state, model.wordsSync.words, model::installKeyboard,
         paused = model.wordsSync == WordsSync.Paused, onLift = model::liftWords, question = KeyboardUpdater.question != null,
     )
+    // xrnpi's too, and its recordings'.
+    val piano = KeyboardCard(
+        model.pianoOffer, PianoUpdater.state, model.takesSync, model::installPiano,
+        question = PianoUpdater.question != null, label = "Recordings", app = PIANO,
+    )
 
     Page(doc.loading, doc::refresh) {
         appsInOrder(data).forEach { app ->
             item(key = "app-${app.name}") {
-                AppCard(app, app.packageName?.let { installed[it] }, address, keyboard.takeIf { app.packageName == KEYBOARD })
+                AppCard(app, installedOf(app, installed), address, when (app.packageName) { KEYBOARD -> keyboard; PIANO -> piano; else -> null })
             }
         }
     }
 }
 
 /**
- * What xrnkey's card adds: the update this app can install, how that's going, and the words' sync,
+ * What xrnkey's card adds, and xrnpi's: the update this app can install, how that's going, and the words' sync,
  * with the owner's two ways out of a paused one.
  */
 internal class KeyboardCard(
@@ -169,6 +182,9 @@ internal class KeyboardCard(
     val onLift: (WordsLift) -> Unit = {},
     /** Whether Android's question is held to ask again. */
     val question: Boolean = false,
+    /** What it syncs, and which app's card it is. */
+    val label: String = "Words",
+    val app: String = KEYBOARD,
 )
 
 @Composable
@@ -264,7 +280,7 @@ private fun CardLink(text: String, filled: Boolean = false, onClick: () -> Unit)
 @Composable
 private fun Facts(app: HubApp, installed: Installed?, keyboard: KeyboardCard?) {
     val p = colors
-    val rows = factsOf(app, installed) + listOfNotNull(keyboard?.let { Fact("Words", it.words, bad = it.paused) })
+    val rows = factsOf(app, installed) + listOfNotNull(keyboard?.let { Fact(it.label, it.words, bad = it.paused) })
     val news = newerRelease(app, installed)
     if (rows.isEmpty()) return
     Spacer(Modifier.height(10.dp))
@@ -319,7 +335,7 @@ private fun KeyboardUpdateRow(keyboard: KeyboardCard) {
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(readyWords(update), Modifier.weight(1f), style = Type.body, color = p.warn, fontWeight = FontWeight.Medium)
+            Text(readyWords(update, keyboard.app), Modifier.weight(1f), style = Type.body, color = p.warn, fontWeight = FontWeight.Medium)
             Text(tapWords(keyboard.install, keyboard.question), style = Type.label.copy(fontSize = 13.sp), color = p.warn, fontWeight = FontWeight.Medium)
         }
     }

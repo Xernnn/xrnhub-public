@@ -47,7 +47,7 @@ MAX_TEXT = 300
 
 # xrnmail's docs/design.md, "Read by xrn-search", has the versions of its file this knows and what it
 # reads of them. At any other there's no mail, never a wrong answer.
-KNOWN = (11, 12, 13, 14)
+KNOWN = (11, 12, 13, 14, 15)
 CANDIDATES = 4000  # the newest messages ranked, and as many more of those with every word in the subject
 
 
@@ -58,6 +58,7 @@ CANDIDATES = 4000  # the newest messages ranked, and as many more of those with 
 
 ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 NUMBER = re.compile(r"[0-9]{1,19}")
+WALLET_ID = re.compile(r"[0-9]{1,15}")
 ALBUM = re.compile(r"[0-9a-f]{32}")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?([+-][0-9]{2}:[0-9]{2}|Z)?)?")
@@ -116,9 +117,10 @@ TABLE = {
     and (LINK, f"xrnmail://thread/{part(o['account'])}/{part(o['thread'])}"),
     ("xrnmail", "search"): lambda o: words(o.get("q")) and (LINK, f"xrnmail://search?q={part(words(o['q']))}"),
     ("web", "open"): lambda o: web_address(o.get("url")) and (WEBSITE, web_address(o["url"])),
-    # xrnwal has no page: a bill's sheet comes up over the hub's Search page, with nothing typed in it.
-    **{("xrnwal", sheet): lambda o, sheet=sheet: fits(ID, o.get("id")) and (HUB, f"/xrnhub/#search//{sheet}/{part(o['id'])}")
-       for sheet in ("bill", "account", "plan")},
+    # The wallet's page, which reads its ids as numbers.
+    ("xrnwal", "bill"): lambda o: fits(WALLET_ID, o.get("id")) and (HUB, f"/xrnwal/#/bill/{o['id']}"),
+    ("xrnwal", "account"): lambda o: fits(WALLET_ID, o.get("id")) and (HUB, f"/xrnwal/#/accounts/{o['id']}"),
+    ("xrnwal", "plan"): lambda o: fits(WALLET_ID, o.get("id")) and (HUB, f"/xrnwal/#/savings/{o['id']}"),
 }
 
 

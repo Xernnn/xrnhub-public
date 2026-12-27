@@ -1,4 +1,5 @@
-"""The laptop's privacy check, as a card on the Server page's Overview.
+"""What the laptop says of itself: its privacy check, as a card on the Server page's Overview, and
+its backups, whose problems stand with the server's.
 
 home-server's laptop/laptop-privacy-check posts an event to /api/events whenever the set of its
 checks that aren't as set changes, on its first run, and, unchanged, again every 20 hours: app
@@ -9,11 +10,26 @@ sync login can post one; None before the first. It says what the laptop last rep
 first of the unbroken run of events saying the same (a repost isn't a change), and `at` when it was
 last heard. A card whose newest event is older than STALE_S is `stale`: the check itself has
 stopped (its timer, the laptop off), and "As set" can't be taken at its word.
+
+The backups run on the laptop, so only it knows when one fails, and it used to say so on its own
+screen alone. home-server's laptop/laptop-backup-report posts what is wrong with them (kind
+state.backups, in the detail a list of [name, words, since ms]) when that changes and every 20
+hours; `problems` gives them the shape of the monitor's incidents, kind "laptop", with a title of
+their own, so the pages show them and the phone app alerts on them. A laptop that has said nothing
+of either kind for STALE_S is a problem itself: nothing is being backed up.
 """
 import re
 import time
 
 APP, KIND = "xrnlaptop", "state.privacy"
+BACKUPS = "state.backups"
+QUIET = "quiet"
+TITLES = {
+    "backup": "No daily backup", "backup-check": "Backup damaged", "backup-plain": "Backup not encrypted",
+    "backup-key": "Backup key missing", "key-bundle": "Key bundle is old", "files": "Copy of the files is old",
+    "photos": "Copy of the photos is damaged", "photos-phone": "Phone's photos not backed up",
+    "data": "Data looks wrong", "drill": "Restore drill failed", "offsite": "Proton copy is old", "offsite-check": "Proton copy failed its check",
+}
 CHECK = re.compile(r"[a-z][a-z0-9-]{0,39}")
 MAX_ITEMS = 20
 MAX_SAID = 120
@@ -63,3 +79,29 @@ def card(log, user, now=None):
         "skipped": [s for s in skipped if isinstance(s, str) and CHECK.fullmatch(s)][:MAX_ITEMS],
         "stale": now - last["at"] / 1000 > STALE_S,
     }
+
+
+def problems(log, user, now=None):
+    """The laptop's backup problems as the monitor's incidents are listed, newest first."""
+    now = time.time() if now is None else now
+    last = log.latest(user, APP, BACKUPS)
+    if not last:
+        return []  # a laptop whose check doesn't say yet
+    found = []
+
+    def add(name, title, started, detail):
+        found.append({"kind": "laptop", "target": name, "title": title, "started": started, "ended": None, "detail": detail})
+
+    detail = last["detail"] if isinstance(last["detail"], dict) else {}
+    listed = detail.get("problems") if isinstance(detail.get("problems"), list) else []
+    for item in listed[:MAX_ITEMS]:
+        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str) and CHECK.fullmatch(item[0])
+                and isinstance(item[1], str) and type(item[2]) is int and 0 <= item[2] <= now * 1000 + 86400_000):
+            continue
+        if item[0] != QUIET and all(p["target"] != item[0] for p in found):
+            add(item[0], TITLES.get(item[0], "Backup problem"), item[2] // 1000, item[1][:MAX_SAID])
+    privacy = log.latest(user, APP, KIND)
+    heard = max(last["at"], privacy["at"] if privacy else 0) / 1000
+    if now - heard > STALE_S:
+        add(QUIET, "Laptop has gone quiet", int(heard), f"{int((now - heard) // 86400)} days ago")
+    return sorted(found, key=lambda p: -p["started"])

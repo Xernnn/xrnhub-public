@@ -72,9 +72,157 @@ def make_wallet(home, data, user=USER):
                {"version": 1, "updated": "", "by": "", "data": data})
 
 
+# ---- a version-4 wallet ---------------------------------------------------------------------------
+# xrnwal's copy version 4 (its docs/next.md): split and shared bills, people, holdings with lots,
+# valuations and prices, subscriptions and tax labels. Every name and figure is made up. Rows made
+# since version 4 have ids as xrnwal now gives them: (ms since 2026-01-01T00:00Z) * 128 + 0..127.
+ID_EPOCH_MS = 1767225600000
+
+
+def new_id(*when, k=0):
+    return (ms(*when) - ID_EPOCH_MS) * 128 + k
+
+
+def epoch_day(y, m, d):
+    from datetime import date
+
+    return (date(y, m, d) - date(1970, 1, 1)).days
+
+
+V4_NOW = datetime(2026, 11, 20, 15, 0)
+SAM, KIM = new_id(2026, 10, 1, 9), new_id(2026, 10, 1, 9, k=1)
+WORK, DONATIONS = new_id(2026, 7, 1, 9), new_id(2026, 7, 1, 9, k=1)
+EVERYDAY, CARD, TRAVEL = 1, 2, 3
+GROCERIES, HOUSEHOLD, EATING_OUT, TRANSPORT, FUN, SUBSCRIPTIONS, RENT, SALARY = 2, 3, 4, 5, 6, 7, 8, 20
+SHOP, DINNER, CINEMA, SETTLE, TAXI, BUY = (new_id(2026, 11, 3, 12), new_id(2026, 11, 8, 19), new_id(2026, 11, 10, 20),
+                                         new_id(2026, 11, 15, 10), new_id(2026, 11, 5, 18), new_id(2026, 10, 20, 9))
+VAS, BTC, SUPER, FLAT, CAR, WATCH = (new_id(2026, 10, 20, 9, k=i + 1) for i in range(6))
+STREAMLY, CLOUD, GYM = (new_id(2026, 11, 1, 9, k=i) for i in range(3))
+
+
+def wallet_v4():
+    """A made-up version-4 wallet around 2026-11-20 (V4_NOW), base currency AUD with one US dollar
+    account: what Today, Review and the money API are tested on."""
+    bills = []
+
+    def bill(when, kind, cents, account, category=None, note="", bid=None, **over):
+        bills.append({"id": bid or len(bills) + 1, "ledgerId": 1, "type": kind, "categoryId": category, "accountId": account,
+                      "amountCents": cents, "currency": "AUD", "rate": 1.0, "atMillis": ms(*when),
+                      "offsetSeconds": int(datetime(*when).astimezone().utcoffset().total_seconds()),
+                      "inBudget": True, "note": note, **over})
+
+    for y, m in ((2025, 11), (2026, 7), (2026, 9), (2026, 10), (2026, 11)):
+        bill((y, m, 1, 8), 1, 380000 if y == 2025 else 400000, EVERYDAY, SALARY, "Pay")
+    for y, m, cents in ((2025, 11, 1499), (2026, 9, 1499), (2026, 10, 1599), (2026, 11, 1599)):
+        bill((y, m, 12, 7), 0, cents, CARD, SUBSCRIPTIONS, "Streamly")
+    for m in (10, 11):
+        bill((2026, m, 1, 9), 0, 180000, EVERYDAY, RENT, "Rent", inBudget=False, recurringId=1)
+    bill((2025, 11, 6, 12), 0, 9000, EVERYDAY, GROCERIES, "Groceries")
+    bill((2025, 11, 20, 20), 0, 1000, EVERYDAY, FUN, "Arcade")
+    bill((2026, 3, 2, 9), 0, 9900, CARD, SUBSCRIPTIONS, "Cloud storage")
+    bill((2026, 7, 15, 12), 0, 6000, EVERYDAY, GROCERIES, "Groceries")
+    bill((2026, 9, 10, 12), 0, 7000, EVERYDAY, GROCERIES, "Groceries")
+    bill((2026, 10, 4, 12), 0, 8000, EVERYDAY, GROCERIES, "Groceries")
+    bill((2026, 10, 9, 8), 0, 5000, EVERYDAY, TRANSPORT, "Train pass", taxId=WORK)
+    bill((2026, 10, 15, 21), 0, 3000, EVERYDAY, FUN, "Arcade")
+    bill((2026, 10, 22, 19), 0, 6000, EVERYDAY, EATING_OUT, "Noodle bar")
+    bill((2026, 10, 20, 9), 2, 100000, EVERYDAY, None, "VAS", bid=BUY)
+    # November: split, shared, paid by someone else, settled, and one in US dollars.
+    bill((2026, 11, 3, 12), 0, 10000, EVERYDAY, GROCERIES, "Supermarket", bid=SHOP)
+    bill((2026, 11, 5, 18), 0, 2000, TRAVEL, TRANSPORT, "Taxi", bid=TAXI, currency="USD", rate=1.5, taxId=WORK)
+    bill((2026, 11, 8, 19), 0, 9000, CARD, EATING_OUT, "Dinner", bid=DINNER)
+    bill((2026, 11, 10, 20), 0, 2400, SAM, FUN, "Cinema", bid=CINEMA)
+    bill((2026, 11, 15, 10), 2, 3000, SAM, None, "Settle up", bid=SETTLE, toAccountId=EVERYDAY)
+    bill((2026, 11, 19, 12), 0, 4500, EVERYDAY, GROCERIES, "Groceries", bid=new_id(2026, 11, 19, 12))
+    holdings = [
+        {"id": VAS, "name": "Index fund", "kind": 0, "symbol": "VAS.AX", "currency": "AUD"},
+        {"id": BTC, "name": "Coins", "kind": 1, "symbol": "BTC", "currency": "USD"},
+        {"id": SUPER, "name": "Super", "kind": 2, "symbol": "", "currency": "AUD"},
+        {"id": FLAT, "name": "Flat", "kind": 3, "symbol": "", "currency": "AUD"},
+        {"id": CAR, "name": "Car", "kind": 4, "symbol": "", "currency": "AUD"},
+        {"id": WATCH, "name": "Watch", "kind": 5, "symbol": "", "currency": "AUD", "includeInTotal": False},
+    ]
+    for i, h in enumerate(holdings):
+        h.update({"includeInTotal": h.get("includeInTotal", True), "archived": False, "sort": i, "note": ""})
+    return {
+        "settings": json.dumps({"baseCurrency": "AUD", "startDay": 1, "includeFuture": True, "budgetEnabled": True,
+                                "fyStartMonth": 7, "ratesAuto": True}),
+        "ledgers": [{"id": 1, "name": "Daily"}],
+        "accounts": [
+            {"id": EVERYDAY, "name": "Everyday", "kind": 0, "currency": "AUD", "openingCents": 300000},
+            {"id": CARD, "name": "Card", "kind": 1, "currency": "AUD", "openingCents": 0},
+            {"id": TRAVEL, "name": "Travel", "kind": 0, "currency": "USD", "openingCents": 20000},
+            {"id": SAM, "name": "Sam", "kind": 2, "currency": "AUD", "openingCents": 0},
+            {"id": KIM, "name": "Kim", "kind": 2, "currency": "AUD", "openingCents": 0},
+        ],
+        "categories": [{"id": i, "name": n, "type": t, "parentId": p, "taxId": tax} for i, n, t, p, tax in (
+            (1, "Food", 0, None, None), (GROCERIES, "Groceries", 0, 1, None), (HOUSEHOLD, "Household", 0, None, None),
+            (EATING_OUT, "Eating out", 0, 1, None), (TRANSPORT, "Transport", 0, None, WORK), (FUN, "Fun", 0, None, None),
+            (SUBSCRIPTIONS, "Subscriptions", 0, None, None), (RENT, "Rent", 0, None, None), (SALARY, "Salary", 1, None, None))],
+        "budgets": [{"id": 1, "categoryId": None, "amountCents": 150000}],
+        "rates": [{"code": "USD", "rate": 1.5}],
+        "recurring": [{"id": 1, "ledgerId": 1, "type": 0, "categoryId": RENT, "accountId": EVERYDAY, "amountCents": 180000,
+                       "currency": "AUD", "note": "Rent", "startEpochDay": epoch_day(2026, 10, 1), "repeatKind": "MONTHLY",
+                       "repeatValue": 1}],
+        "bills": bills,
+        "billParts": [{"billId": SHOP, "categoryId": GROCERIES, "amountCents": 7000, "note": ""},
+                      {"billId": SHOP, "categoryId": HOUSEHOLD, "amountCents": 3000, "note": "Soap"}],
+        "billShares": [{"billId": DINNER, "accountId": SAM, "amountCents": 3000},
+                       {"billId": DINNER, "accountId": KIM, "amountCents": 3000},
+                       {"billId": TAXI, "accountId": KIM, "amountCents": 400}],
+        "holdings": holdings,
+        "lots": [
+            {"id": new_id(2026, 10, 20, 9, k=10), "holdingId": VAS, "epochDay": epoch_day(2026, 10, 20), "units": "10", "cents": 100000, "billId": BUY},
+            {"id": new_id(2026, 11, 12, 9), "holdingId": VAS, "epochDay": epoch_day(2026, 11, 12), "units": "2", "cents": 20500, "billId": None},
+            {"id": new_id(2026, 11, 18, 9), "holdingId": VAS, "epochDay": epoch_day(2026, 11, 18), "units": "-1", "cents": -10400, "billId": None},
+            {"id": new_id(2026, 9, 1, 9), "holdingId": BTC, "epochDay": epoch_day(2026, 9, 1), "units": "0.01", "cents": 60000, "billId": None},
+        ],
+        "valuations": [{"holdingId": h, "epochDay": epoch_day(*d), "valueCents": c} for h, d, c in (
+            (SUPER, (2026, 7, 1), 2500000), (SUPER, (2026, 10, 31), 2600000), (SUPER, (2026, 11, 15), 2650000),
+            (FLAT, (2026, 1, 1), 50000000), (CAR, (2026, 6, 1), 1200000), (CAR, (2026, 11, 1), 1100000),
+            (WATCH, (2026, 3, 1), 50000))],
+        "prices": [{"symbol": sym, "epochDay": epoch_day(*d), "price": p, "currency": cur} for sym, d, p, cur in (
+            ("VAS.AX", (2026, 10, 20), 100.0, "AUD"), ("VAS.AX", (2026, 10, 31), 98.5, "AUD"),
+            ("VAS.AX", (2026, 11, 14), 103.2, "AUD"), ("VAS.AX", (2026, 11, 19), 104.0, "AUD"),
+            ("BTC", (2026, 10, 31), 70000.0, "USD"), ("BTC", (2026, 11, 19), 80000.0, "USD"))],
+        "subscriptions": [
+            {"id": STREAMLY, "key": "streamly", "name": "Streamly", "categoryId": SUBSCRIPTIONS, "cadence": "MONTHLY", "status": 0, "recurringId": None},
+            {"id": CLOUD, "key": "cloud storage", "name": "Cloud storage", "categoryId": SUBSCRIPTIONS, "cadence": "YEARLY", "status": 0, "recurringId": None},
+            {"id": GYM, "key": "arcade", "name": "Arcade", "categoryId": FUN, "cadence": "MONTHLY", "status": 1, "recurringId": None},
+        ],
+        "taxKinds": [{"id": WORK, "name": "Work", "sort": 0}, {"id": DONATIONS, "name": "Donations", "sort": 1}],
+        "views": [],
+    }
+
+
 def make_home(home, items, user=USER):
     write_json(os.path.join(home, "xrnhome-sync", "data", "users", user, "state.json"),
                {"version": 1, "updated": "", "by": "", "data": {"items": items}})
+
+
+def make_cards(home, decks=(), days=(), user=USER, under="xrnlrn-sync", runs=()):
+    """xrnlrn's two tables that the hub reads, as its server makes them: decks (id, name, day, cards, new,
+    learning, due) and days (day, answered, new, again, ms, dueLeft, newLeft, done). [under] is its server's
+    folder, xrncards-sync before 2026-12-16. runs (day since 1970, deleted ms or None) are its practice rounds."""
+    path = os.path.join(home, under, "data", "users", user, "cards.sqlite")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript("""
+        CREATE TABLE days(day TEXT PRIMARY KEY, answered INTEGER NOT NULL, new INTEGER NOT NULL,
+            again INTEGER NOT NULL, ms INTEGER NOT NULL, dueLeft INTEGER NOT NULL, newLeft INTEGER NOT NULL,
+            done INTEGER NOT NULL);
+        CREATE TABLE decks_today(deck TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
+            cards INTEGER NOT NULL, new INTEGER NOT NULL, learning INTEGER NOT NULL, due INTEGER NOT NULL);
+        CREATE TABLE records(kind TEXT NOT NULL, id TEXT NOT NULL, deleted INTEGER, gone INTEGER,
+            purged INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL);""")
+    db.executemany("INSERT INTO records(kind, id, deleted, body) VALUES('run', ?, ?, ?)", [
+        (str(i), deleted, json.dumps({"course": ["kana", 1, 1], "day": [day, 1, 1]})) for i, (day, deleted) in enumerate(runs)])
+    db.executemany("INSERT INTO decks_today VALUES(?,?,?,?,?,?,?)", decks)
+    db.executemany("INSERT INTO days VALUES(?,?,?,?,?,?,?,?)", days)
+    db.commit()
+    db.close()
+    return path
 
 
 def make_insta(home, songs, holds=()):

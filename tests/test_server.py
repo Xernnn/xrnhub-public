@@ -533,10 +533,13 @@ class Server(unittest.TestCase):
             forged_weight = {"source": "xrnforged", "upsert": [
                 {"id": "w", "kind": "weight", "start": int(time.time() * 1000) - 60_000, "value": 70}]}
             self.assertEqual(self.call("POST", "/api/health", forged_weight, sent)[0], 403, elsewhere)
+            forged_count = {"day": date.today().isoformat(), "steps": 99_999, "at": int(time.time() * 1000)}
+            self.assertEqual(self.call("POST", "/api/health/live", forged_count, sent)[0], 403, elsewhere)
             self.assertEqual(self.call("POST", "/api/session", None, sent)[0], 403, elsewhere)
             self.assertEqual(self.call("PUT", "/api/rules", {"rules": []}, {**sent, "If-Match": '"0"'})[0], 403)
         self.assertIsNone(self.hub.log.latest(USER, "xrnforged"))
         self.assertEqual(self.hub.log.db(USER).execute("SELECT COUNT(*) FROM health WHERE source = 'xrnforged'").fetchone(), (0,))
+        self.assertEqual(self.hub.log.db(USER).execute("SELECT COUNT(*) FROM health_live WHERE steps = 99999").fetchone(), (0,))
         # Reads, this page (behind the proxy too), xrnmail, the app and the bar widgets still do.
         self.assertEqual(self.call("GET", "/api/today", headers={"Sec-Fetch-Site": "cross-site"})[0], 200)
         good = {"events": [{"app": "xrnmail", "kind": "batch", "at": 1793900000000}]}
@@ -936,6 +939,34 @@ class Server(unittest.TestCase):
         weighings = json.loads(self.call("GET", "/api/v1/health/weight")[1])["weighings"]
         self.assertNotIn(f"scale-{at}", [w["id"] for w in weighings])
 
+    def test_the_steps_goal_xrnfit_sends_comes_back_with_today(self):
+        # The server is shared by the class, so another test may have sent a goal already.
+        self.assertEqual(self.call("POST", "/api/health/goals", {"steps": 10000}, auth=False)[0], 401)
+        status, body, _ = self.call("POST", "/xrnhub/api/health/goals", {"steps": 12000})
+        self.assertEqual((status, json.loads(body)), (200, {"goals": {"steps": 12000}}))
+        self.assertEqual(json.loads(self.call("GET", "/api/v1/health")[1])["goals"], {"steps": 12000})
+        for bad in ({"steps": 12.5}, {"steps": "12000"}, {"steps": True}, {"steps": 999}, {"sleep": 480}, {}, []):
+            self.assertEqual(self.call("POST", "/api/health/goals", bad)[0], 400, bad)
+        self.assertEqual(json.loads(self.call("GET", "/api/v1/health")[1])["goals"], {"steps": 12000})
+
+    def test_the_watchs_own_count_of_the_days_steps_is_kept_at_its_highest(self):
+        today = json.loads(self.call("GET", "/api/v1/health")[1])["today"]
+        at = int(time.time() * 1000)
+        count = {"day": today, "steps": 98_765, "at": at}
+        self.assertEqual(self.call("POST", "/api/health/live", count, auth=False)[0], 401)
+        for path in ("/api/health/live", "/xrnhub/api/health/live"):
+            status, body, _ = self.call("POST", path, count)
+            self.assertEqual((status, json.loads(body)), (200, {"ok": True, "steps": 98_765}), path)
+        status, body, _ = self.call("POST", "/api/health/live", {**count, "steps": 1_000, "at": at + 1})
+        self.assertEqual((status, json.loads(body)), (200, {"ok": True, "steps": 98_765}))
+        far = (date.fromisoformat(today) + timedelta(days=3)).isoformat()
+        for bad in ({**count, "day": far}, {**count, "day": "yesterday"}, {**count, "steps": -5},
+                    {**count, "steps": 100_001}, {"day": today, "steps": 99_999}, [], {}):
+            self.assertEqual(self.call("POST", "/api/health/live", bad)[0], 400, bad)
+        self.assertEqual(json.loads(self.call("GET", "/api/v1/health")[1])["steps"], 98_765)
+        days = json.loads(self.call("GET", f"/api/v1/health/days?from={today}&to={today}")[1])["days"]
+        self.assertEqual(days[0]["steps"], 98_765)
+
     def test_every_endpoint_a_client_uses_takes_a_device_token_alone(self):
         # The phone app, the laptop window, the bar widgets and the auto-ticks move to device
         # logins (home-server docs/device-tokens.md, phase 2): each call they make must take
@@ -960,6 +991,8 @@ class Server(unittest.TestCase):
                 {"id": "t1", "kind": "steps", "start": 1764115200000, "end": 1764115260000, "value": 5}]}),
             ("POST", "/api/keyboard/words", {"base": 0, "changes": [["phở", 1, 0]]}),
             ("POST", "/api/health/delete", {"source": "xrnfit-watch", "id": "t1"}),
+            ("POST", "/api/health/goals", {"steps": 10000}),
+            ("POST", "/api/health/live", {"day": day, "steps": 0, "at": int(time.time() * 1000)}),
             ("POST", "/api/server/restart", {"service": "nope"}),
             ("PUT", "/api/rules", {"rules": []}),
         ]
@@ -1248,6 +1281,10 @@ class Monitor(unittest.TestCase):
         self.assertAlmostEqual(fresh["lastIn"], time.time(), delta=5)
         self.assertFalse(fresh["late"])
         self.assertEqual(fresh["steps"], 321)
+        # The watch's own count of the day so far is xrnfit sending more too.
+        count = {"day": card["day"], "steps": 4321, "at": int(time.time() * 1000)}
+        self.assertEqual(self.call("POST", "/api/health/live", count)[0], 200)
+        self.assertEqual(json.loads(self.call("GET", "/api/server/now?since=0")[1])["health"]["steps"], 4321)
 
     def test_the_service_names_come_from_the_server_for_the_owner_alone(self):
         status, body = self.call("GET", "/xrnhub/api/server/names")[:2]
@@ -1298,6 +1335,53 @@ class Monitor(unittest.TestCase):
             "at": now_ms - 60_000, "since": now_ms - 60_000, "more": 0, "checks": 18, "skipped": ["ufw-rules"], "stale": False,
             "drift": [{"check": "screen-lock", "said": "after 1800 s"}, {"check": "autostart", "said": "new: zalo.desktop"}],
         })
+
+    def laptop_backups(self, at, problems):
+        event = {"app": "xrnlaptop", "kind": "state.backups", "at": at, "value": len(problems), "detail": {"problems": problems}}
+        self.assertEqual(self.call("POST", "/api/events", {"events": [event]})[0], 200)
+
+    def laptop_problems(self, query="since=0&lean=1"):
+        doc = json.loads(self.call("GET", f"/api/server/now?{query}")[1])
+        return [p for p in doc["problems"] if p["kind"] == "laptop"]
+
+    def test_the_laptops_backup_problems_are_the_servers_for_the_pages_and_the_phones_check(self):
+        # A failed backup was said on the laptop's own screen and nowhere else.
+        self.forget_the_laptop()
+        self.addCleanup(self.forget_the_laptop)
+        now_ms = int(time.time() * 1000)
+        self.assertEqual(self.laptop_problems(), [])
+        began = now_ms // 1000 - 7200
+        self.laptop_backups(now_ms - 60_000, [["drill", "failed for 1 of 9", began * 1000], ["offsite", "5 days", (began + 60) * 1000]])
+        found = [{"kind": "laptop", "target": "offsite", "title": "Proton copy is old", "started": began + 60, "ended": None, "detail": "5 days"},
+                 {"kind": "laptop", "target": "drill", "title": "Restore drill failed", "started": began, "ended": None, "detail": "failed for 1 of 9"}]
+        self.assertEqual(self.laptop_problems(), found)
+        self.assertEqual(self.laptop_problems("since=0&live=0"), found)
+        self.laptop_backups(now_ms, [])
+        self.assertEqual(self.laptop_problems(), [])
+
+    def test_a_laptop_that_has_gone_quiet_is_a_problem(self):
+        self.forget_the_laptop()
+        self.addCleanup(self.forget_the_laptop)
+        now_ms = int(time.time() * 1000)
+        at = now_ms - laptop.STALE_S * 1000 - 3600_000
+        self.laptop_says(at, [])
+        self.assertEqual(self.laptop_problems(), [], "a laptop whose check never spoke of backups")
+        self.laptop_backups(at, [["key-bundle", "behind", at]])
+        self.assertEqual([(p["target"], p["title"], p["detail"]) for p in self.laptop_problems()],
+                         [("key-bundle", "Key bundle is old", "behind"), ("quiet", "Laptop has gone quiet", "2 days ago")])
+        self.laptop_says(now_ms, [])  # the hourly check runs, whatever stopped the other
+        self.assertEqual([p["target"] for p in self.laptop_problems()], ["key-bundle"])
+
+    def test_nonsense_from_the_laptop_is_left_out(self):
+        self.forget_the_laptop()
+        self.addCleanup(self.forget_the_laptop)
+        now_ms = int(time.time() * 1000)
+        self.laptop_backups(now_ms, [["Bad name", "x", 1], ["drill", "x"], ["drill", 5, 1], ["drill", "x", True], ["drill", "x", 10 ** 30],
+                                     "drill", ["quiet", "x", 1], ["new-check", "y", 1], ["new-check", "again", 1]])
+        self.assertEqual([(p["target"], p["title"], p["detail"]) for p in self.laptop_problems()], [("new-check", "Backup problem", "y")])
+        for detail in ({"problems": "x"}, {}):
+            self.call("POST", "/api/events", {"events": [{"app": "xrnlaptop", "kind": "state.backups", "at": now_ms + 1, "detail": detail}]})
+            self.assertEqual(self.laptop_problems(), [])
 
     def test_the_laptop_card_goes_stale_when_the_check_stops_saying_anything(self):
         # The check says "as set" once and then nothing while nothing changes, so a dead timer left

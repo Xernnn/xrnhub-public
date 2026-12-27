@@ -80,6 +80,8 @@ data class Incident(
     val started: Double = 0.0,
     val ended: Double? = null,
     val detail: String = "",
+    /** The server's own words for it, on the laptop's backup problems alone. */
+    val title: String = "",
 )
 
 /** One moment on the live charts. */
@@ -412,6 +414,8 @@ data class ReviewDoc(
     val trend: Trend? = null,
     val loggedDays: Int = 0,
     val windowDays: Int = 0,
+    /** Null without a wallet, or from a hub from before it had the section. */
+    @SerialName("moneyReview") val money: MoneyReview? = null,
 )
 
 @Serializable
@@ -481,6 +485,8 @@ data class DayDoc(
     val habits: DayHabits = DayHabits(),
     val calendar: DayCalendar = DayCalendar(),
     val log: List<DayLog> = emptyList(),
+    /** What the log's spending comes to; null with none, and from a hub too old to add it up. */
+    val spentCents: Double? = null,
     val health: DayHealth? = null,
 )
 

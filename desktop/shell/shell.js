@@ -19,16 +19,26 @@ const GLYPHS = {
   review: 'M5 19V11M12 19V5M19 19v-5',
   apps: 'M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM15 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z',
   search: 'M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.5 15.5l5 5',
+  back: 'M6 15l6-6 6 6',
+  next: 'M6 9l6 6 6-6',
+  close: 'M6 6l12 12M18 6 6 18',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4'
 }
 
 // Services with no page of their own, as the status line names them.
-const SERVICES = { calendar: 'The calendar server', xrnwal: 'xrnwal', xrntube: 'xrntube' }
+const SERVICES = { calendar: 'The calendar server', xrntube: 'xrntube' }
 
 // Chromium's codes for a server that isn't there, as opposed to a page that broke.
 const UNREACHABLE = new Set([-7, -21, -100, -101, -102, -104, -105, -106, -109, -118, -130, -137, -138])
 
+const findBar = document.getElementById('find')
+const findText = document.getElementById('find-text')
+const findCount = document.getElementById('find-count')
+const findBack = document.getElementById('find-back')
+const findNext = document.getElementById('find-next')
+
 let state = null
+let findAsked = 0 // Ctrl+F as last answered: once more goes back to the box
 let shownPanel = '' // which panel is drawn, so a state change doesn't wipe a half-typed form
 
 function h(tag, attrs, ...children) {
@@ -234,6 +244,22 @@ function drawHost() {
   host.textContent = name
 }
 
+function drawFind() {
+  const { find } = state
+  findBar.hidden = !find
+  if (!find) {
+    findAsked = 0
+    findText.value = ''
+    return
+  }
+  findCount.textContent = find.text ? `${find.at}/${find.found}` : ''
+  findBack.disabled = findNext.disabled = !find.found
+  if (find.asked === findAsked) return
+  findAsked = find.asked
+  findText.focus()
+  findText.select()
+}
+
 function draw(next) {
   state = next
   drawTheme()
@@ -241,6 +267,7 @@ function draw(next) {
   drawNav()
   drawStatus()
   drawContent()
+  drawFind()
   settingsButton.disabled = !state.address || state.panel === 'setup' || state.panel === 'sign-in'
   settingsButton.setAttribute('aria-pressed', state.panel === 'settings' ? 'true' : 'false')
 }
@@ -251,6 +278,20 @@ statusButton.addEventListener('click', () => api.open('server'))
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && state?.panel === 'settings') api.panel(null)
 })
+findBack.append(glyph('back'))
+findNext.append(glyph('next'))
+document.getElementById('find-close').append(glyph('close'))
+findText.addEventListener('input', () => api.find(findText.value, false))
+findText.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) api.find(findText.value, event.shiftKey)
+})
+findBar.addEventListener('keydown', event => {
+  if (event.key === 'Escape') api.closeFind()
+})
+findBack.addEventListener('click', () => api.find(findText.value, true))
+findNext.addEventListener('click', () => api.find(findText.value, false))
+document.getElementById('find-close').addEventListener('click', () => api.closeFind())
+
 // The pages are drawn over the sheet, so the app is told exactly where it is, in window pixels.
 let reported = ''
 function reportSheet() {

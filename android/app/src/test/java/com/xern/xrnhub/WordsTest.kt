@@ -102,6 +102,11 @@ class WordsTest {
         assertEquals("xrncal is off the internet", alertWords(Incident("funnel", "calendar", detail = "/")))
     }
 
+    @Test fun a_backup_problem_goes_by_the_servers_words() {
+        assertEquals("Proton copy is old", problemWords(Incident("laptop", "offsite", title = "Proton copy is old")))
+        assertEquals("Backup problem", alertWords(Incident("laptop", "new-one")))
+    }
+
     @Test fun an_unknown_kind_still_says_something() {
         assertEquals("flood", problemWords(Incident("flood")))
         assertEquals("flood", incidentWords(Incident("flood")))

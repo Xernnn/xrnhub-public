@@ -16,8 +16,20 @@ stored password and adds no load to them.
 | xrnmail | `xrnmail-sync/data/users/<user>/state.json`, the settings its laptop and phone apps share (never mail) | JSON, swapped in by rename; only its threads are counted |
 | xrnmark | `xrnmark-sync/data/users/<user>/bookmarks.json`, the bookmark tree its browsers share (never history) | JSON, swapped in by rename; counted for the Apps page, and read for search, with `tabs.json`, each browser's open tabs |
 | xrnimg | `xrnimg-sync/data/users/<user>/photos.sqlite`, for the Data and Apps pages and search, and `xrnimg-sync/data/places.sqlite`, the names of places | SQLite, opened read-only; when each item came in, and for search the albums' titles, the places' names and how many photos a day has, trash left out |
-| xrncards | `xrncards-sync/data/users/<user>/cards.sqlite`, its `days` table alone | SQLite, opened read-only; only how many cards were answered each day |
-| xrnnote, xrnmoni, xrndrop, xrndocs | their folders (xrnmoni's `data/`, its installers in `downloads/` aside) | Never opened: their files are counted and their sizes and times read, as xrnnote holds ciphertext, xrnmoni a child's screen time, xrndrop sealed drops on their way and xrndocs sealed papers |
+| xrnlrn | `xrnlrn-sync/data/users/<user>/cards.sqlite`, its `days` table alone | SQLite, opened read-only; only how many cards were answered each day |
+| xrnnote, xrnmoni, xrndrop, xrndoc | their folders (xrnmoni's `data/`, its installers in `downloads/` aside) | Never opened: their files are counted and their sizes and times read, as xrnnote holds ciphertext, xrnmoni a child's screen time, xrndrop sealed drops on their way and xrndoc sealed papers |
+
+xrndoc was called xrndocs until 2026-12-16, with its folder, runit service and log all
+`xrndocs-sync` and its public path `/xrndocs`; xrnlrn was xrncards, with `xrncards-sync` and
+`/xrncards`. Each one's own deploy moves them, and that can land before the hub's or after it, so
+while only the old names are there the hub reads those (`machine.home_folder`, `Machine.runit_path`)
+and the Server page counts the old public path as published (`watcher.published`). The new names win
+as soon as the folder has moved, with no restart; the old paths stay published as aliases for the old
+phone apps until those are gone. The monitor's history kept under the old names takes the new ones
+the first time the hub starts (`metrics.RENAMED`). The phone has each new app (`com.xern.xrndoc`,
+`com.xern.xrnlrn`) beside the old one until it has synced, so the Apps page shows the old one's
+version while it is the only one there (`oldPackage`). All of these go once both deploys have run and
+the old phone apps are gone.
 
 A service that isn't set up, or a file that won't parse, reads as empty. The page shows less; it
 doesn't fall over.
@@ -55,7 +67,8 @@ Only these are its own, in `data/users/<user>/`:
 
 - `hub.sqlite`: events apps send to `/api/events` and which nudges fired, kept 400 days; the
   health records xrnfit sends to `/api/health`, kept for good; and xrnkey's personal words
-  (`keyboard_words`), kept for good too, a deletion for 90 days (see "The keyboard"). Health is the one source with no
+  (`keyboard_words`), kept for good too, a deletion for 90 days (see "The keyboard"); and xrnpi's
+  recordings (`piano_takes`), the same (see "The piano"). Health is the one source with no
   copy anywhere else: Health Connect on the phone keeps only what's recent, and the vendor apps it
   replaced are gone. It sits in `hub.sqlite` because the laptop's backup copies that file with
   SQLite's backup, so it's consistent even mid-write. `xrnhub.py health export` and the Data page's
@@ -66,7 +79,7 @@ Only these are its own, in `data/users/<user>/`:
 - `tokens.json`: the read-only API tokens, as SHA-256 hashes, each with the parts of `/api/v1` it
   may read if it was limited. Losing it loses the tokens, nothing else. `tokens-seen.json` beside it
   says when each was last used, written at most every 10 minutes.
-- `update/xrnkey/` and `update/xrnfit/`: the keyboard's and xrnfit's newest release, an `app.json`
+- `update/<app>/` for xrnkey, xrnfit, xrntool, xrnwea and xrnpi: the app's newest release, an `app.json`
   and its APK, which each app's release script copies in. Not backed up: the script can publish it
   again.
 
@@ -133,6 +146,12 @@ When nothing has come in for six hours, the steps tile says when the last readin
 the average. A weight's change is against the weighing nearest a week before it, from 4 to 14 days
 back, and every source's weighings count, as they do for weight everywhere; with none in that span
 the tile gives the weight alone. The phone app has no Today, so these are the page's only.
+
+Things on Today open in their own apps through the Search page's table (`docs/search.md`, "Opening a
+result"). `/api/today` names what each opens as a search result does, in `open`, on calendar items,
+countdowns and what's about to expire; `home.shopping` stays a list of names, with what they open
+beside it in `home.shoppingOpen`, in the same order, null for one without an id. The page draws
+those without anything to open as plain rows.
 
 ## Nudges
 
@@ -284,11 +303,13 @@ check writes the same way each time, and `at` the newest.
 
 **Blocks on Today.** xrnrule's engine runs on the devices; the hub sees only the state they share
 through xrnrule-sync. `daybook.block_view` reads that state the way xrnrule's own status page does
-(`server/web/blocks.js` there, `blockStatus`), by the engine's rules: breaks, lockdowns, blocked
-hours, the row rule's forced break, the day's minutes and opens, each device its own limit, and a
-habit block's free minutes before its habit. What only a device knows, such as the wait before an
-app opens, isn't shared, so neither page shows it. When xrnrule's rules change, both readings
-change together.
+(`server/web/blocks.js` there, `blockStatus`), by the engine's rules: off until a day and only
+watching, breaks, what is held until a time, blocked hours and the free minutes they start with, the
+row rule's forced break, the day's minutes and opens, caps within a limit, each device its own limit,
+and a habit block's free minutes before its habit. What only a device knows, such as the wait before
+an app opens, isn't shared, so neither page shows it. When xrnrule's rules change, both readings
+change together: what a limit is on a day is checked against xrnrule's own cases, copied from its
+`docs/limit-cases.json` to `tests/limit-cases.json`.
 
 **Who sees it.** The monitor shows every visitor's address and can restart things, so it's for the
 first account in the users file. Any other account gets 403 and keeps the other pages.
@@ -574,6 +595,22 @@ own changes back. The phone app syncs when it comes to the front (at most every 
 from its background check (at most every 6 hours); the laptop's `xk-sync`, in xrnkey's repo,
 every hour. The words aren't end-to-end encrypted: they sit behind the sync login in `hub.sqlite`,
 as the health records do. Only counts of words and pairs are kept, never sentences.
+
+## The piano
+
+xrnpi, the piano, has no network permission either, and the hub stands in for it the same way.
+
+**Updates** are the keyboard's, from `data/update/xrnpi/` at `/api/xrnpi/update`; its card says
+**Update ready** with the version.
+
+**Recordings.** Each is a small text of notes and times. The phone app reads them through xrnpi's
+provider, behind a permission granted to the hub app's certificate alone, when it comes to the front
+and from its background check (at most every 6 hours). It compares their SHA-256 with what the server
+lists, sends what is new or changed, and marks here what was deleted on the phone, which is kept 90
+days more. It never writes over or deletes a recording on the phone. One the server holds and the
+phone lacks is put back, unless this phone had it at the last round, when it was deleted there. The
+piano's store has an id made with its files: with a new id (a new phone, or its data cleared)
+nothing counts as deleted, and everything held here is put back.
 
 ## Security
 

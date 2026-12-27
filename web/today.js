@@ -1,14 +1,17 @@
-// The Today page: the day at a glance. A row of tiles (the budget, the body, mail), the habits to
+// The Today page: the day at a glance. A row of tiles (the budget, the weather, the body, mail), the habits to
 // tick beside the day's calendar, then screen time and home. Each part is a slot that only redraws
 // when its own data changed, so a refresh never moves focus or scroll.
 
 import { SignedOut, addDays, api, card, clock, clockOf, dateOf, dayPlain, dayShort, fill, getJson, h, isoOf, money, postJson, span, svg, toast } from "./dom.js";
 import { average, bars, burnUp, figure, readings, ribbon, tile } from "./days-kit.js";
 import { habitGrid, score, scoreRing, writesPending } from "./habits.js";
+import { linkFor } from "./search-links.js";
 
 const RELOAD_AFTER_TAP_MS = 1200;
 const NEXT_ROWS = 5;
 const CHIPS_ALL_DAY = 3;
+const BLOCKS = { app: "xrnrule", verb: "page" }; // its page has no address for one block
+const CARDS = { app: "xrnlrn", verb: "page" };
 const STALE_MS = 6 * 3600000; // health that hasn't come in for this long says when it last did
 
 const state = {
@@ -36,10 +39,27 @@ function slot(name, signature, build) {
   const text = JSON.stringify(signature);
   if (state.drawn[name] === text) return;
   state.drawn[name] = text;
+  const links = () => [...el.querySelectorAll("a")];
+  const at = links().indexOf(document.activeElement);
+  const held = at < 0 ? null : document.activeElement.getAttribute("href");
   const built = build();
   fill(el, built);
   el.hidden = !built;
+  if (held === null) return;
+  // The link the keyboard is on keeps it: the same one again, at its place if several go there.
+  const now = links();
+  const same = now[at]?.getAttribute("href") === held ? now[at] : now.find((a) => a.getAttribute("href") === held);
+  same?.focus({ preventScroll: true });
 }
+
+/** An entry of a card: a link to it in its own app, as a search result is one, or plain with nothing to open. */
+function linked(open, tag, props, ...inside) {
+  const href = linkFor(open)?.href;
+  return href ? h("a", { ...props, href }, inside) : h(tag, props, inside);
+}
+
+/** Whether one of those links is held down: redrawn now, it would be gone before it was let go of. */
+const pressing = () => document.querySelector(".today a:active") !== null;
 
 // ---- habits ------------------------------------------------------------------------------------
 
@@ -219,18 +239,24 @@ function stepsTile(body) {
       label: "Steps, the last two weeks",
       tip: (i) => [fortnightDay(body, i), [[values[i] == null ? "–" : count(values[i]), "steps"]]],
     }),
-    foot: stale
-      ? h("span", { class: "dt-fig warn" }, `${dayPlain(isoOf(updated))} ${clock(updated)}`)
-      : settled != null && figure(count(settled), "avg"),
+    foot: [
+      stale
+        ? h("span", { class: "dt-fig warn" }, `${dayPlain(isoOf(updated))} ${clock(updated)}`)
+        : settled != null && figure(count(settled), "avg"),
+      body.distance != null && figure((body.distance / 1000).toFixed(1), "km"),
+      body.activeEnergy != null && figure(count(body.activeEnergy), "kcal"),
+    ],
   });
 }
 
 function sleepTile(body) {
   const { sleep } = body;
   const values = body.recent.asleep;
+  const nap = sleep?.nap ?? 0;
   return tile({
     label: "Sleep",
-    value: sleep ? span(sleep.minutes) : "–",
+    value: sleep ? span(sleep.minutes - nap) : "–",
+    unit: nap > 0 && "night",
     color: "var(--svc-xrnfit)",
     viz: bars(values, {
       mark: sleep && sleep.day !== body.day ? values.length - 2 : values.length - 1,
@@ -238,7 +264,10 @@ function sleepTile(body) {
       label: "Sleep, the last two weeks",
       tip: (i) => [fortnightDay(body, i), [[values[i] == null ? "–" : span(values[i]), "asleep"]]],
     }),
-    foot: sleep && figure(`${clock(new Date(sleep.start))}–${clock(new Date(sleep.end))}`),
+    foot: sleep && [
+      figure(`${clock(new Date(sleep.start))}–${clock(new Date(sleep.end))}`),
+      nap > 0 && figure(span(nap), "nap"),
+    ],
   });
 }
 
@@ -279,6 +308,30 @@ function weightTile(body) {
   });
 }
 
+const degrees = (t) => (t == null ? "–" : `${Math.round(t) || 0}°`);
+
+/** The main place's weather: now, the next hours as a line, and the day's high, low and rain. */
+function weatherTile(w) {
+  if (!w) return null;
+  return tile({
+    label: w.name,
+    value: degrees(w.temp),
+    unit: w.words,
+    color: "var(--svc-xrnwea)",
+    viz: readings(w.hours.map((e) => e.temp), {
+      mark: 0,
+      label: "Temperature, the next hours",
+      // The place's own hours, as they are written, wherever this page is read.
+      tip: (i) => [w.hours[i].at.slice(11, 16), [[degrees(w.hours[i].temp), w.hours[i].rain >= 10 ? `${w.hours[i].rain}% rain` : ""]]],
+    }),
+    foot: [
+      w.warning && h("span", { class: "dt-fig warn wrap", title: w.warning.headline }, w.warning.event),
+      (w.high != null || w.low != null) && figure(`${degrees(w.high)} / ${degrees(w.low)}`),
+      w.rain >= 10 && figure(`${w.rain}%`, "rain"),
+    ],
+  });
+}
+
 function mailTile(mail) {
   const detail = mail?.detail;
   if (!detail || detail.held == null) return null;
@@ -290,16 +343,37 @@ function mailTile(mail) {
   });
 }
 
+/** The cards left to review today, and what is new among them; nothing on a day with none due and none answered. */
+function cardsTile(cards) {
+  if (!cards) return null;
+  const left = cards.due + cards.new;
+  if (!left && !cards.answered) return null;
+  return tile({
+    label: "Cards",
+    value: count(left),
+    unit: "left",
+    href: linkFor(CARDS).href,
+    foot: [
+      cards.new > 0 && figure(count(cards.new), "new"),
+      cards.answered > 0 && figure(count(cards.answered), "done"),
+    ],
+  });
+}
+
+const pair = (a, b) => (a && b ? h("div", { class: "dt-pair" }, a, b) : a || b);
+
 function tilesRow() {
   const t = state.today;
   const body = t.health;
   const found = [
     t.money && budgetTile(t.money),
+    weatherTile(t.weather),
     body && stepsTile(body),
     body && sleepTile(body),
     body && restingTile(body),
     body && weightTile(body),
-    mailTile(t.mail),
+    // Two figures without a chart share one tile's place.
+    pair(mailTile(t.mail), cardsTile(t.cards)),
   ].filter(Boolean);
   return found.length > 0 && h("div", { class: "dt-tiles" }, found);
 }
@@ -327,7 +401,7 @@ function nextRows(items, now, dayIso) {
     }
     const running = start <= now && now < end;
     const side = running ? `${until((end - now) / 60000)} left` : start - now < 86400000 ? `in ${until((start - now) / 60000)}` : "";
-    rows.push(h("div", { class: `row${running ? " running" : ""}` },
+    rows.push(linked(e.open, "div", { class: `row${running ? " running" : ""}` },
       h("span", { class: "time" }, running ? "Now" : clockOf(e.start)),
       dot(e.color),
       h("span", { class: "grow clip" }, e.title),
@@ -338,7 +412,7 @@ function nextRows(items, now, dayIso) {
 
 function countdownChips(found) {
   return found.length > 0 && h("div", { class: "chips day-soon" }, found.map((c) =>
-    h("span", { class: `chip plain${c.days <= 3 ? " near" : ""}`, title: dayShort(c.date) },
+    linked(c.open, "span", { class: `chip plain${c.days <= 3 ? " near" : ""}`, title: dayShort(c.date) },
       dot(c.color), h("span", { class: "clip" }, c.title),
       h("b", null, c.days === 0 ? "today" : `${c.days}d`))));
 }
@@ -353,7 +427,7 @@ function dayCard() {
     h("div", { class: "card-head" }, h("h2", null, "Calendar")),
     ribbon(calendar.day ?? [], { day, now: moment }),
     allDay.length > 0 && h("div", { class: "chips" },
-      allDay.slice(0, CHIPS_ALL_DAY).map((e) => h("span", { class: "chip plain" }, dot(e.color), h("span", { class: "clip" }, e.title))),
+      allDay.slice(0, CHIPS_ALL_DAY).map((e) => linked(e.open, "span", { class: "chip plain" }, dot(e.color), h("span", { class: "clip" }, e.title))),
       allDay.length > CHIPS_ALL_DAY && h("span", { class: "chip plain" }, `+${allDay.length - CHIPS_ALL_DAY}`)),
     rows.length ? h("div", { class: "day-next" }, rows) : h("p", { class: "empty" }, "Nothing booked"),
     countdownChips(countdowns));
@@ -369,7 +443,7 @@ function limitRow(block) {
   const out = left === 0 || (block.opensLimit > 0 && block.opens >= block.opensLimit);
   const used = out ? 1 : 1 - left / limit;
   const tone = out ? "out" : used > 0.75 ? "low" : "";
-  return h("div", { class: `limit ${tone}` },
+  return linked(BLOCKS, "div", { class: `limit ${tone}` },
     h("span", { class: "grow clip" }, block.name),
     h("b", null, out ? "Out" : byOpens ? String(left) : span(left / 60000)),
     h("span", { class: "sub" }, byOpens ? `/ ${limit} opens` : `/ ${span(limit / 60000)}`),
@@ -378,7 +452,7 @@ function limitRow(block) {
 
 function gateRow(block) {
   const ready = block.needs.every((n) => n.done);
-  return h("div", { class: "gate" },
+  return linked(BLOCKS, "div", { class: "gate" },
     h("span", { class: "gate-name clip" }, block.name),
     h("span", { class: "needs" }, block.needs.map((n) => h("span", { class: `need${n.done ? " met" : ""}` }, n.text))),
     block.state === "open"
@@ -407,8 +481,8 @@ function homeCard() {
   if (!home || (!home.shopping.length && !home.expiring.length)) return null;
   const expiring = home.expiring.slice(0, 4);
   return card("Home", home.shopping.length > 0 && h("span", { class: "side" }, `${home.shopping.length} to buy`),
-    home.shopping.length > 0 && h("div", { class: "chips" }, home.shopping.slice(0, 12).map((n) => h("span", { class: "chip plain" }, n))),
-    expiring.map((e) => h("div", { class: "row" },
+    home.shopping.length > 0 && h("div", { class: "chips" }, home.shopping.slice(0, 12).map((n, i) => linked(home.shoppingOpen?.[i], "span", { class: "chip plain" }, n))),
+    expiring.map((e) => linked(e.open, "div", { class: "row" },
       h("span", { class: "grow clip" }, e.name),
       h("span", { class: `pill ${e.days <= 1 ? "blocked" : "warn"}` }, e.days < 0 ? "Expired" : e.days === 0 ? "Today" : `${e.days}d`))));
 }
@@ -638,7 +712,7 @@ function draw() {
   const t = state.today;
   fill(state.title, dateOf(t.day).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }));
   slot("nudges", t.nudges, nudgeBar);
-  slot("tiles", [t.money, t.health, t.mail?.detail, t.now.slice(0, 10)], tilesRow);
+  slot("tiles", [t.weather, t.money, t.health, t.mail?.detail, t.cards, t.now.slice(0, 10)], tilesRow);
   drawHabits();
   slot("day", [t.calendar, t.countdowns, t.now], dayCard);
   drawScreen();
@@ -674,12 +748,12 @@ function skeleton(view) {
 }
 
 /**
- * Reads the server and redraws what changed, unless a tap is still on its way there or a nudge
- * changed while the answer was on its way here.
+ * Reads the server and redraws what changed, unless a tap is still on its way there, a nudge
+ * changed while the answer was on its way here, or a link is being pressed.
  */
 async function load() {
   const edits = nudgeEdits;
-  const stale = () => writesPending() || nudgeEdits !== edits;
+  const stale = () => writesPending() || nudgeEdits !== edits || pressing();
   const today = await getJson("api/today");
   if (stale()) return reloadSoon();
   const rolled = state.today && state.today.day !== today.day && state.picked === state.today.day;

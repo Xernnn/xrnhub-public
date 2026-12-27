@@ -25,7 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 /**
- * xrnkey's updates, through this app. The keyboard has no network permission at all, so this app
+ * xrnkey's updates and xrnpi's, through this app. xrnpi's are the keyboard's in every way but where they
+ * are kept ([PianoUpdater]). The keyboard has no network permission at all, so this app
  * fetches its releases from the hub (`GET api/keyboard/update`, which xrnkey's release script
  * publishes), shows "Keyboard update ready" on the Apps page when one is newer than the keyboard on
  * this phone, and on a tap downloads it, checks its SHA-256 and gives it to Android's installer.
@@ -34,6 +35,8 @@ import kotlinx.serialization.Serializable
  * updates through without asking (USER_ACTION_NOT_REQUIRED).
  */
 const val KEYBOARD = "com.xern.xrnkey"
+const val PIANO = "com.xern.xrnpi"
+private const val KEYBOARD_RELEASES = "api/keyboard/update"
 const val MAX_APK_BYTES = 200L * 1024 * 1024
 private val APK_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,80}\\.apk")
 private val SHA256 = Regex("[0-9a-f]{64}")
@@ -83,7 +86,8 @@ fun downloadProblem(file: File, release: KeyboardRelease): String? = when {
     else -> null
 }
 
-fun readyWords(release: KeyboardRelease): String = "Keyboard update ready · ${release.versionName}"
+fun readyWords(release: KeyboardRelease, app: String = KEYBOARD): String =
+    "${if (app == KEYBOARD) "Keyboard update" else "Update"} ready · ${release.versionName}"
 
 /**
  * The update still to offer once the installer has put [putIn] in: a release at or below it is on
@@ -123,7 +127,7 @@ private fun passing(e: HubProblem): Boolean =
  */
 suspend fun fetchRelease(
     hub: Hub, dir: File, release: KeyboardRelease, waits: List<Long> = DOWNLOAD_WAITS_MS,
-    readTimeoutMs: Int? = null, room: () -> Long = { dir.usableSpace }, progress: (Long) -> Unit = {},
+    readTimeoutMs: Int? = null, room: () -> Long = { dir.usableSpace }, releases: String = KEYBOARD_RELEASES, progress: (Long) -> Unit = {},
 ): File {
     dir.mkdirs()
     val file = File(dir, release.apk)
@@ -140,7 +144,7 @@ suspend fun fetchRelease(
         val tag = tagFile.takeIf { it.isFile && part.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
         try {
             hub.download(
-                "api/keyboard/update/${release.apk}", part, release.size, tag,
+                "$releases/${release.apk}", part, release.size, tag,
                 readTimeoutMs ?: DOWNLOAD_READ_TIMEOUT,
                 onStart = { etag -> if (etag != null) tagFile.writeText(etag) else tagFile.delete() },
                 onBytes = progress,
@@ -182,10 +186,14 @@ sealed class Install(val words: String?) {
     class Failed(why: String) : Install(why)
 }
 
-object KeyboardUpdater {
+val KeyboardUpdater = AppUpdater(KEYBOARD, KEYBOARD_RELEASES, "keyboard")
+val PianoUpdater = AppUpdater(PIANO, "api/xrnpi/update", "piano")
+
+/** One app this one installs: its [packageName], where the hub has its [releases], and the cache [folder] they come down to. */
+class AppUpdater internal constructor(val packageName: String, private val releases: String, private val folder: String) {
     var state by mutableStateOf<Install>(Install.Idle)
 
-    /** The keyboard's versionCode the installer last put in, in this process: no longer to be offered. */
+    /** The versionCode the installer last put in, in this process: no longer to be offered. */
     var putIn by mutableStateOf<Long?>(null)
         internal set
 
@@ -197,13 +205,13 @@ object KeyboardUpdater {
     var question by mutableStateOf<Intent?>(null)
         private set
 
-    /** The keyboard's versionCode on this phone, or null when it isn't installed. */
+    /** Its versionCode on this phone, or null when it isn't installed. */
     fun installedCode(context: Context): Long? = try {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageInfo(KEYBOARD, PackageManager.PackageInfoFlags.of(0))
+            context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
         } else {
             @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(KEYBOARD, 0)
+            context.packageManager.getPackageInfo(packageName, 0)
         }
         PackageInfoCompat.getLongVersionCode(info)
     } catch (_: PackageManager.NameNotFoundException) {
@@ -212,7 +220,7 @@ object KeyboardUpdater {
 
     /** The hub's newest release, or null when it has none. */
     fun latest(hub: Hub): KeyboardRelease? = try {
-        usable(docJson.decodeFromString(KeyboardRelease.serializer(), hub.get("api/keyboard/update")))
+        usable(docJson.decodeFromString(KeyboardRelease.serializer(), hub.get(releases)))
     } catch (e: Refused) {
         if (e.code == 404) null else throw e
     }
@@ -254,7 +262,7 @@ object KeyboardUpdater {
         state = Install.Downloading
         val file = try {
             withContext(Dispatchers.IO) {
-                fetchRelease(hub, File(app.cacheDir, "keyboard"), release) { got ->
+                fetchRelease(hub, File(app.cacheDir, folder), release, releases = releases) { got ->
                     val percent = (got * 100 / release.size.coerceAtLeast(1)).toInt().coerceIn(0, 100)
                     if ((state as? Install.Fetching)?.words != "Downloading… $percent %") state = Install.Fetching(percent)
                 }
@@ -279,11 +287,11 @@ object KeyboardUpdater {
         if (problem != null) state = Install.Failed(problem)
     }
 
-    /** Why the file isn't the keyboard's release, or null. Android checks the key itself. */
+    /** Why the file isn't this app's release, or null. Android checks the key itself. */
     private fun checkArchive(context: Context, file: File, release: KeyboardRelease): String? {
         @Suppress("DEPRECATION") // the flags overload is Android 13+
         val info = context.packageManager.getPackageArchiveInfo(file.path, 0) ?: return "Not an app"
-        if (info.packageName != KEYBOARD) return "Not the keyboard"
+        if (info.packageName != packageName) return "Not the right app"
         if (PackageInfoCompat.getLongVersionCode(info) != release.versionCode) return "Not the build the server named"
         return null
     }
@@ -291,11 +299,11 @@ object KeyboardUpdater {
     private fun commit(context: Context, file: File, release: KeyboardRelease) {
         val installer = context.packageManager.packageInstaller
         // An older try may still be waiting for an answer; only the newest may ask.
-        installer.mySessions.forEach { old -> val _ = runCatching { installer.abandonSession(old.sessionId) } }
+        installer.mySessions.filter { it.appPackageName == packageName }.forEach { old -> val _ = runCatching { installer.abandonSession(old.sessionId) } }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(KEYBOARD)
+            setAppPackageName(packageName)
             setSize(file.length())
-            // Once this app installed the keyboard, Android 12 and later needn't ask every time.
+            // Once this app installed it, Android 12 and later needn't ask every time.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
@@ -303,11 +311,11 @@ object KeyboardUpdater {
         val id = installer.createSession(params)
         try {
             installer.openSession(id).use { session ->
-                session.openWrite("xrnkey.apk", 0, file.length()).use { out ->
+                session.openWrite("app.apk", 0, file.length()).use { out ->
                     file.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
-                session.commit(KeyboardInstallResult.sender(context, id, release.versionCode))
+                session.commit(KeyboardInstallResult.sender(context, id, packageName, release.versionCode))
             }
         } catch (e: Exception) {
             val _ = runCatching { installer.abandonSession(id) }
@@ -330,10 +338,10 @@ object KeyboardUpdater {
 
     /** From [KeyboardInstallResult]: how it went, with the build it was ([versionCode], when it says). */
     internal fun finished(context: Context, status: Int, message: String?, versionCode: Long?) {
-        if (settled(status, message, versionCode)) File(context.cacheDir, "keyboard").deleteRecursively()
+        if (settled(status, message, versionCode)) File(context.cacheDir, folder).deleteRecursively()
     }
 
-    /** What the installer's last word leaves on the card; true when the keyboard went in. */
+    /** What the installer's last word leaves on the card; true when the app went in. */
     internal fun settled(status: Int, message: String?, versionCode: Long?): Boolean {
         question = null
         state = when (status) {
@@ -352,11 +360,12 @@ object KeyboardUpdater {
  */
 class KeyboardInstallResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val updater = if (intent.getStringExtra(EXTRA_PACKAGE) == PIANO) PianoUpdater else KeyboardUpdater
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             // A tap started this, but the download took a while: the app may not be in front any more.
             PackageInstaller.STATUS_PENDING_USER_ACTION ->
-                KeyboardUpdater.waitFor(context, IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java))
-            else -> KeyboardUpdater.finished(
+                updater.waitFor(context, IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java))
+            else -> updater.finished(
                 context, status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
                 intent.getLongExtra(EXTRA_VERSION, 0).takeIf { it > 0 },
             )
@@ -365,12 +374,13 @@ class KeyboardInstallResult : BroadcastReceiver() {
 
     companion object {
         private const val EXTRA_VERSION = "com.xern.xrnhub.keyboardVersion"
+        private const val EXTRA_PACKAGE = "com.xern.xrnhub.package"
 
-        /** Where the installer answers for session [sessionId], which installs build [versionCode]. */
-        fun sender(context: Context, sessionId: Int, versionCode: Long): IntentSender = PendingIntent.getBroadcast(
+        /** Where the installer answers for session [sessionId], which installs build [versionCode] of [packageName]. */
+        fun sender(context: Context, sessionId: Int, packageName: String, versionCode: Long): IntentSender = PendingIntent.getBroadcast(
             context,
             sessionId,
-            Intent(context, KeyboardInstallResult::class.java).putExtra(EXTRA_VERSION, versionCode),
+            Intent(context, KeyboardInstallResult::class.java).putExtra(EXTRA_VERSION, versionCode).putExtra(EXTRA_PACKAGE, packageName),
             // Mutable: the installer writes the result into it.
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0),
         ).intentSender

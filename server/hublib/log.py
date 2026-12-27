@@ -14,7 +14,7 @@ import sqlite3
 import threading
 import time
 
-from . import health, keyboard
+from . import health, keyboard, piano, weather
 
 KEEP_DAYS = 400
 APP_NAME = re.compile(r"xrn[a-z]{2,20}")
@@ -88,7 +88,7 @@ class HubLog:
             with self.prepare_lock:
                 if user not in self.prepared:
                     conn.execute("PRAGMA journal_mode=WAL")
-                    conn.executescript(SCHEMA + health.SCHEMA + keyboard.SCHEMA)
+                    conn.executescript(SCHEMA + health.SCHEMA + keyboard.SCHEMA + piano.SCHEMA + weather.SCHEMA)
                     if "dismissed" not in [c[1] for c in conn.execute("PRAGMA table_info(fired)")]:
                         conn.execute("ALTER TABLE fired ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
                     self.prepared.add(user)
@@ -174,3 +174,4 @@ class HubLog:
             db.execute("DELETE FROM events WHERE at < ?", (cut,))
             db.execute("DELETE FROM fired WHERE at < ?", (cut,))
         keyboard.purge(db)
+        piano.purge(db)

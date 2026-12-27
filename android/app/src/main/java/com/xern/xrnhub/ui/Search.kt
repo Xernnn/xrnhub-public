@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,14 +28,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -60,14 +61,14 @@ import androidx.compose.ui.unit.dp
 import com.xern.xrnhub.R
 import com.xern.xrnhub.data.DeviceSearch
 import com.xern.xrnhub.data.Find
+import com.xern.xrnhub.data.Findings
 import com.xern.xrnhub.data.GROUP_MOST
 import com.xern.xrnhub.data.GROUP_SHOWS
 import com.xern.xrnhub.data.HubProblem
 import com.xern.xrnhub.data.Opener
 import com.xern.xrnhub.data.Opens
-import com.xern.xrnhub.data.SearchAnswer
-import com.xern.xrnhub.data.SearchGroup
 import com.xern.xrnhub.data.SearchResult
+import com.xern.xrnhub.data.Searching
 import com.xern.xrnhub.data.Unreachable
 import com.xern.xrnhub.data.best
 import com.xern.xrnhub.data.more
@@ -85,44 +86,33 @@ private const val WAIT_MS = 150L // without a key, before it's searched for
 private const val AGAIN_MS = 1000L // while the hub is still reading something
 private const val AGAIN_TIMES = 20
 
-/** What the tab has found so far: [hub]'s answer and this phone's, for [typed]. */
-internal data class Findings(
-    val typed: String,
-    /** Null until the hub answers, or when it can't: then [failed] says why. */
-    val hub: SearchAnswer? = null,
-    /** Null until the phone's own apps have answered. */
-    val device: List<SearchGroup>? = null,
-    val failed: String? = null,
-    /** The sources "+N" was tapped for. */
-    val whole: Set<String> = emptySet(),
-)
-
 /**
  * One box over every app's data (docs/search.md): the hub's answer, with this phone's own mail and notes
- * among it. What's typed and found is held here alone, and goes with the tab: nothing of it is
- * remembered, cached, or put in the app's saved state.
+ * among it. What's typed and found is in [held] alone, and goes when the page closes: nothing of it is
+ * cached, or put in the app's saved state.
  */
 @Composable
-fun SearchPage() {
+internal fun SearchPage(held: Searching, close: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     val device = remember(context) { DeviceSearch(context.applicationContext) }
     val opener = remember(context) { Opener(context) }
     val scope = rememberCoroutineScope()
-    var typed by remember { mutableStateOf("") }
-    var found by remember { mutableStateOf<Findings?>(null) }
+    val typed = held.typed
+    // The keyboard comes up for a new search, not over what one found when the screen is made again.
+    val fresh = remember(held) { held.typed.isEmpty() }
     // Apps come and go while this is open: a row is dimmed by what's installed now.
     val resumes = rememberResumes()
 
     LaunchedEffect(typed) {
         if (!searchable(typed)) {
-            found = null
+            held.found = null
             return@LaunchedEffect
         }
         delay(WAIT_MS)
         // The last search's results stay until this one's first are in, then go together.
         fun put(change: (Findings) -> Findings) {
-            found = change(found?.takeIf { it.typed == typed } ?: Findings(typed))
+            held.found = change(held.found?.takeIf { it.typed == typed } ?: Findings(typed))
         }
         launch {
             val mine = device.search(typed)
@@ -145,13 +135,13 @@ fun SearchPage() {
     }
 
     SearchContent(
-        typed, { typed = it }, found,
+        typed, { held.typed = it }, held.found, close,
         opens = remember(resumes, model.address) { { o: Opens? -> opener.opens(targetOf(o, model.address)) } },
         open = { o -> targetOf(o, model.address)?.let(opener::open) },
         showRest = { source ->
-            val mine = found
+            val mine = held.found
             if (mine != null && mine.device.orEmpty().any { it.source == source }) {
-                found = mine.copy(whole = mine.whole + source)
+                held.found = mine.copy(whole = mine.whole + source)
             } else if (mine != null) {
                 scope.launch {
                     val rest = try {
@@ -161,12 +151,13 @@ fun SearchPage() {
                     } catch (_: Exception) {
                         null
                     } ?: return@launch
-                    found = found?.takeIf { it.typed == mine.typed }?.let { f ->
+                    held.found = held.found?.takeIf { it.typed == mine.typed }?.let { f ->
                         f.copy(hub = f.hub?.let { h -> h.copy(groups = h.groups.map { if (it.source == source) rest else it }) }, whole = f.whole + source)
-                    } ?: found
+                    } ?: held.found
                 }
             }
         },
+        focus = fresh,
     )
 }
 
@@ -180,21 +171,24 @@ internal fun searchFailed(e: Exception): String = when (e) {
 
 @Composable
 internal fun SearchContent(
-    typed: String, onTyped: (String) -> Unit, found: Findings?, opens: (Opens?) -> Boolean, open: (Opens) -> Unit, showRest: (String) -> Unit,
-    focus: Boolean = true,
+    typed: String, onTyped: (String) -> Unit, found: Findings?, close: () -> Unit, opens: (Opens?) -> Boolean, open: (Opens) -> Unit,
+    showRest: (String) -> Unit, focus: Boolean,
 ) {
     Column(Modifier.fillMaxSize()) {
-        SearchBox(typed, onTyped, focus)
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(close) { Icon(painterResource(R.drawable.ic_back), "Back", tint = colors.text) }
+            SearchBox(typed, onTyped, focus, Modifier.weight(1f))
+        }
         if (found == null) return@Column
         val doc = remember(found.hub, found.device) { withDevice(found.hub, found.device.orEmpty()) }
         val top = remember(doc) { doc.best() }
         val groups = doc.groups.filter { sourceNames(it.source) != null }
         val query = remember(found.typed) { Find.parse(found.typed, LocalDate.now()) }
-        // Above the keyboard, which covers the bottom bar.
-        val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+        // Above the keyboard, and the phone's own bar without it.
+        val below = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp + keyboard),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp + below),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Over this phone's own results, so it's seen with the keyboard up.
@@ -234,7 +228,7 @@ internal fun SearchContent(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun SearchBox(typed: String, onTyped: (String) -> Unit, focus: Boolean) {
+private fun SearchBox(typed: String, onTyped: (String) -> Unit, focus: Boolean, modifier: Modifier) {
     val focused = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     if (focus) {
@@ -244,11 +238,10 @@ private fun SearchBox(typed: String, onTyped: (String) -> Unit, focus: Boolean) 
         }
     }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp).clip(RoundedCornerShape(14.dp)).background(colors.surface)
-            .padding(start = 12.dp, end = 4.dp),
+        modifier.clip(RoundedCornerShape(14.dp)).background(colors.surface).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_tab_search), null, Modifier.size(20.dp), tint = colors.muted)
+        Icon(painterResource(R.drawable.ic_search), null, Modifier.size(20.dp), tint = colors.muted)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f).padding(vertical = 13.dp)) {
             if (typed.isEmpty()) Text("Search", style = Type.body, color = colors.muted)
@@ -330,7 +323,7 @@ private fun JumpRow(jump: Opens, open: () -> Unit) {
         Logo(jump.app, 26.dp)
         Spacer(Modifier.width(10.dp))
         Text(jump.q.orEmpty(), Modifier.weight(1f), style = Type.body, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(painterResource(R.drawable.ic_tab_search), null, Modifier.size(18.dp), tint = colors.muted)
+        Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp), tint = colors.muted)
     }
 }
 

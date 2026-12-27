@@ -61,7 +61,8 @@ test('the window\'s own login comes before the bar widgets\', and either will do
 test('only the window\'s pages on this server are the token\'s', () => {
   assert.equal(serviceOf(`${ORIGIN}/xrnhub/api/today`, ORIGIN), 'xrnhub')
   assert.equal(serviceOf(`${ORIGIN}/xrnimg/media/1`, ORIGIN), 'xrnimg')
-  assert.equal(serviceOf(`${ORIGIN}/xrnwal/api/state`, ORIGIN), null, 'the wallet is no page here')
+  assert.equal(serviceOf(`${ORIGIN}/xrnwal/api/state`, ORIGIN), 'xrnwal', 'the Wallet, a page here since 2026-12-16')
+  assert.equal(serviceOf(`${ORIGIN}/xrnmail/api/state`, ORIGIN), null, 'mail\'s settings are no page here')
   assert.equal(serviceOf(`${ORIGIN}/.web/`, ORIGIN), null, 'Radicale')
   assert.equal(serviceOf(`${ORIGIN}/`, ORIGIN), null)
   assert.equal(serviceOf('https://elsewhere.example/xrnhub/', ORIGIN), null)
@@ -99,7 +100,7 @@ test('a token found right on an earlier start is used at once', () => {
 test('the token goes to the window\'s pages only, and never in place of a page\'s own sign-in', () => {
   const device = on()
   assert.ok(device.prepare(1, `${ORIGIN}/xrnloop/api/changes`, ORIGIN, {}))
-  assert.equal(device.prepare(2, `${ORIGIN}/xrnwal/api/state`, ORIGIN, {}), null)
+  assert.equal(device.prepare(2, `${ORIGIN}/xrnmail/api/state`, ORIGIN, {}), null)
   assert.equal(device.prepare(3, 'https://elsewhere.example/xrnhub/', ORIGIN, {}), null)
   const basic = { authorization: BASIC }
   assert.equal(device.prepare(4, `${ORIGIN}/xrnhub/api/session`, ORIGIN, basic), null)
@@ -109,7 +110,7 @@ test('a request redirected off the window\'s pages loses the token', () => {
   const device = on()
   const sent = device.prepare(1, `${ORIGIN}/xrnhub/x`, ORIGIN, { Accept: '*/*' })
   assert.deepEqual(device.prepare(1, 'https://elsewhere.example/landing', ORIGIN, sent), { Accept: '*/*' })
-  assert.deepEqual(device.prepare(1, `${ORIGIN}/xrnwal/`, ORIGIN, sent), { Accept: '*/*' })
+  assert.deepEqual(device.prepare(1, `${ORIGIN}/xrnmail/`, ORIGIN, sent), { Accept: '*/*' })
 })
 
 test('a 401 to the token stops it at once, so a revoked one can\'t lock the laptop out', () => {

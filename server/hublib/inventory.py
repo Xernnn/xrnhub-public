@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from . import health
-from .machine import BY_NAME, SERVICES
+from .machine import BY_NAME, SERVICES, home_folder
 from .sources import insta_songs
 
 FED_DAYS = 30
@@ -37,8 +37,8 @@ UNITS = {
     "xrnmark": "bookmarks",
     "xrnmoni": "files",
     "xrndrop": "files",
-    "xrndocs": "files",
-    "xrncards": "answers",
+    "xrndoc": "files",
+    "xrnlrn": "answers",
     "xrnhub": "events",
     "xrnfit": "readings",
 }
@@ -47,8 +47,8 @@ UNITS = {
 # Apps whose data the hub must not open, counted by their files instead: every note, task, folder and
 # attachment xrnnote holds is ciphertext, so its files' number, sizes and times are all there is; and
 # xrnmoni holds a child's screen time, which is theirs and their parent's dashboard's to read; and
-# xrndrop's drops are sealed, and gone once the other device has them; and xrndocs's papers are sealed.
-BY_FILES = {"xrnnote", "xrnmoni", "xrndrop", "xrndocs"}
+# xrndrop's drops are sealed, and gone once the other device has them; and xrndoc's papers are sealed.
+BY_FILES = {"xrnnote", "xrnmoni", "xrndrop", "xrndoc"}
 # Services that keep one store for everyone straight in their data folder, not one per user under
 # data/users/, and the folders in it that hold what they hand out rather than anyone's data. xrnins
 # has one person's list; xrnmoni one database, its own users *file* (data/users), and the agents'
@@ -64,8 +64,8 @@ DATABASES = (
     ("xrnimg", "data/users/*/photos.sqlite"),
     ("xrnnote", "data/users/*/notes.sqlite"),
     ("xrnmoni", "data/xrnmoni.db"),
-    ("xrndocs", "data/users/*/docs.sqlite"),
-    ("xrncards", "data/users/*/cards.sqlite"),
+    ("xrndoc", "data/users/*/docs.sqlite"),
+    ("xrnlrn", "data/users/*/cards.sqlite"),
 )
 
 
@@ -91,9 +91,9 @@ def photo_items(home, user):
 
 
 def card_answers(home, user):
-    """[(local day, answers)] of a user's flashcards, from the `days` table xrncards keeps for the hub;
+    """[(local day, answers)] of a user's flashcards, from the `days` table xrnlrn keeps for the hub;
     nothing when there is none or it can't be read."""
-    path = os.path.join(home, "xrncards-sync", "data", "users", user, "cards.sqlite")
+    path = os.path.join(home_folder(home, "xrnlrn-sync"), "data", "users", user, "cards.sqlite")
     if not os.path.isfile(path):
         return []
     try:
@@ -173,15 +173,15 @@ class Inventory:
         if service.folder == "radicale":
             return os.path.join(self.home, "radicale", "collections") + os.sep
         if service.folder in SHARED_DATA:  # one store, not kept per user
-            return os.path.join(self.home, service.folder, "data") + os.sep
-        return os.path.join(self.home, service.folder, "data", "users") + os.sep
+            return os.path.join(home_folder(self.home, service.folder), "data") + os.sep
+        return os.path.join(home_folder(self.home, service.folder), "data", "users") + os.sep
 
     def measure(self, service, fed):
         """What one app's folder holds, counting calendar files into `fed` by the day they changed."""
         root = self.data_root(service)
         handed_out = tuple(root + name + os.sep for name in SHARED_DATA.get(service.folder, ()))
         found = {"bytes": 0, "extra": 0, "files": 0, "events": 0}
-        for path, st in walk(os.path.join(self.home, service.folder)):
+        for path, st in walk(home_folder(self.home, service.folder)):
             if not path.startswith(root) or CALENDAR_CACHE in path or path.startswith(handed_out):
                 found["extra"] += on_disk(st)
                 continue
@@ -248,9 +248,9 @@ class Inventory:
                 counts["xrnimg"] += 1
                 came_in("xrnimg", created / 1000)
             for day, answered in card_answers(self.home, user):
-                counts["xrncards"] += answered
+                counts["xrnlrn"] += answered
                 if day in fed:
-                    fed[day]["xrncards"] += answered
+                    fed[day]["xrnlrn"] += answered
         songs, _ = insta_songs(self.home)
         counts["xrnins"] += len(songs)
         for song in songs:
@@ -284,7 +284,7 @@ class Inventory:
         one that stopped shows while the others carry on. Only file times are read."""
         found = []
         for name, pattern in DATABASES:
-            folder = os.path.join(self.home, BY_NAME[name].folder)
+            folder = home_folder(self.home, BY_NAME[name].folder)
             for path in sorted(glob.glob(os.path.join(folder, *pattern.split("/")))):
                 try:
                     at = os.path.getmtime(backup_copy(path))

@@ -12,7 +12,7 @@ from collections import Counter, deque
 from datetime import datetime, timedelta
 
 from . import logscan
-from .machine import BY_NAME, SERVICES
+from .machine import BY_NAME, SERVICES, moved
 from .metrics import KEEP_MINUTES_S, RANGES, local_day
 
 LIVE_S = 3
@@ -73,6 +73,14 @@ def funnel_path(service):
     return FUNNEL_AT.get(service.name, f"/{service.name}")
 
 
+def published(service, paths, home):
+    """Whether Funnel publishes [service] among [paths]: at its own path, or, while its deploy hasn't
+    moved it from a name it had before a rename, at that name's path."""
+    if funnel_path(service) in paths:
+        return True
+    return not moved(home, service) and service.formerly.path in paths
+
+
 def rate(new, old, seconds):
     """Change per second in a counter that restarts from zero when its process does."""
     if new is None or old is None or seconds <= 0:
@@ -112,6 +120,8 @@ def supervision_problems(seen):
         if not service.runit:
             continue
         parents = seen["runsv"].get(service.runit)
+        if not parents and service.formerly:  # not moved to its new name yet
+            parents = seen["runsv"].get(service.formerly.runit)
         if not parents:
             wrong[("unsupervised", service.name)] = "no runsv"
         elif len(roots) == 1 and roots[0] not in parents:
@@ -120,7 +130,8 @@ def supervision_problems(seen):
         if parent != 1:
             continue
         for service in SERVICES:
-            if service.program and service.program in names:
+            programs = (service.program, service.formerly.program if service.formerly else None)
+            if any(p and p in names for p in programs):
                 wrong[("unsupervised", service.name)] = f"pid {pid}"
     return wrong
 
@@ -250,6 +261,9 @@ class Watcher:
 
     def read_logs(self, now):
         for name, follower in self.followers.items():
+            # A renamed service's log moves to a folder of its own name when its deploy lands; the
+            # new folder's lines are read from its first.
+            follower.folder = self.machine.log_dir(BY_NAME[name])
             lines = self.lines[name]
             for raw in follower.read():
                 parsed = logscan.parse_line(raw)
@@ -565,7 +579,7 @@ class Watcher:
             unknown.add("funnel")
         else:
             for service in SERVICES:
-                if service.port and funnel_path(service) not in self.funnel_paths:
+                if service.port and not published(service, self.funnel_paths, self.machine.home):
                     wrong[("funnel", service.name)] = funnel_path(service)
         tailnet = self.tailnet
         if tailnet:

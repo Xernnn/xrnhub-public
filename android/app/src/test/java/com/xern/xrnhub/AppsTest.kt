@@ -14,9 +14,11 @@ import com.xern.xrnhub.data.compareVersions
 import com.xern.xrnhub.data.docJson
 import com.xern.xrnhub.data.factsOf
 import com.xern.xrnhub.data.holdsWords
+import com.xern.xrnhub.data.installedOf
 import com.xern.xrnhub.data.laptopWords
 import com.xern.xrnhub.data.newerRelease
 import com.xern.xrnhub.data.otherReleases
+import com.xern.xrnhub.data.packagesOf
 import com.xern.xrnhub.data.releaseWords
 import com.xern.xrnhub.data.serviceWords
 import com.xern.xrnhub.data.updateWords
@@ -38,7 +40,7 @@ class AppsTest {
     @Test fun the_hubs_answer_reads_in_full() {
         val doc = fixture()
         assertTrue(doc.owner)
-        assertEquals(23, doc.apps.size)
+        assertEquals(27, doc.apps.size)
         assertEquals(listOf("time", "life", "focus", "play", "server"), doc.groups.map { it.id })
         val rule = doc.apps.first { it.name == "xrnrule" }
         assertEquals("com.xern.xrnrule", rule.packageName)
@@ -65,7 +67,8 @@ class AppsTest {
         // Unit tests run in the module's folder. Android 11 on hides a package the manifest doesn't name.
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val named = Regex("""<package android:name="([\w.]+)"""").findAll(manifest).map { it.groupValues[1] }.toSet()
-        val listed = fixture().apps.mapNotNull { it.packageName }.toSet() - "com.xern.xrnhub"
+        // A renamed app's old package too, while the phone may have it beside the new one.
+        val listed = packagesOf(fixture().apps).toSet() - "com.xern.xrnhub"
         assertEquals(listed, named)
     }
 
@@ -101,6 +104,24 @@ class AppsTest {
         assertNull(newerRelease(app(Release("extension", "9.9.9")), Installed("1.0", 1)))
         assertNull(newerRelease(app(Release("phone", "9.9.9", 99)), null))
         assertNull(newerRelease(app(), Installed("1.0", 1)))
+    }
+
+    @Test fun a_renamed_app_shows_its_old_package_while_only_that_is_installed() {
+        // xrndoc and xrnlrn were xrndocs and xrncards until 2026-12-16 and install as new apps,
+        // beside the old ones until their first sync. Without the old package their cards would say
+        // "Not installed" while the phone had only the old app.
+        val doc = fixture().apps.first { it.name == "xrndoc" }
+        assertEquals("com.xern.xrndocs", doc.oldPackage)
+        assertEquals(listOf("com.xern.xrndoc", "com.xern.xrndocs"), packagesOf(listOf(doc)))
+        assertEquals("com.xern.xrncards", fixture().apps.first { it.name == "xrnlrn" }.oldPackage)
+        assertTrue("com.xern.xrncards" in packagesOf(fixture().apps))
+        val old = Installed("0.1.2", 3)
+        val new = Installed("0.2.0", 4)
+        assertEquals(old, installedOf(doc, mapOf("com.xern.xrndocs" to old)))
+        assertEquals(new, installedOf(doc, mapOf("com.xern.xrndocs" to old, "com.xern.xrndoc" to new)))
+        assertNull(installedOf(doc, emptyMap()))
+        assertNull(installedOf(HubApp("xrnsoc"), mapOf("com.xern.xrndocs" to old)))
+        assertNull(fixture().apps.first { it.name == "xrnrule" }.oldPackage)
     }
 
     @Test fun an_update_is_said_plainly() {

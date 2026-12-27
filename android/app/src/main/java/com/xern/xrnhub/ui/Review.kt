@@ -594,7 +594,10 @@ internal fun DayContent(day: String, first: String, last: String, shown: DayDoc?
                 HealthRows(health)
             }
             if (shown.log.isNotEmpty()) {
-                Text("Log", Modifier.padding(top = 12.dp, bottom = 4.dp), style = Type.label, color = p.muted)
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Log", Modifier.weight(1f), style = Type.label, color = p.muted)
+                    shown.spentCents?.let { Text("${money(it)} spent", style = Type.label, color = p.text) }
+                }
                 shown.log.forEach { e ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(clock(e.at.toLong()), Modifier.width(46.dp), style = Type.small, color = p.muted)
@@ -636,6 +639,7 @@ internal fun ReviewBody(
         item { HabitsCard(data) }
         data.health?.let { body -> item { BodyCard(body, openDay) } }
         data.screen?.let { screen -> item { ScreenCard(screen, openDay) } }
+        data.money?.let { money -> item { MoneySection(money) } }
         data.hours?.let { hours -> item { HoursCard(hours) } }
         item { TemptationsCard(data.temptations) }
     }

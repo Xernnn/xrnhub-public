@@ -41,6 +41,7 @@ const LAST_WORDS_MS = 4_000 // what the pages send as they close, before the win
 // first, then a few times a day while the window stays open (installed.js).
 const VERSIONS_FIRST_MS = 30_000
 const VERSIONS_EVERY_MS = 6 * 3600_000
+const FIND_MAX = 200 // characters looked for on a page
 
 // Its own folder, not ~/.config/xrnhub, which holds the bar widget's netrc. The window test moves
 // it to a throwaway one; a packaged app never reads that.
@@ -79,6 +80,7 @@ let versionsSent = null // the versions the hub last took since this start, as J
 let mailSearch = null // this laptop's mail, when the helper is installed
 const login = new device.DeviceLogin() // the device login, when the keyring holds one
 let deviceCheck = null // the hub being asked about it
+let finding = null // the find bar while it's open: { view, text, request, found, at, asked }
 const views = new Map() // view name -> { view, failed, leftAt: when it last left the front, or null while there }
 const parked = new Map() // view name -> where its page was when it was closed for being idle
 const outside = new pages.OutsideGate()
@@ -414,18 +416,73 @@ function sheetBounds() {
 }
 
 /** Places the views on the sheet, and shows only the page in front, unless a panel covers it. */
+/** A page goes to full screen or back: it has the whole window then, not the sheet, and its keys to itself. */
+function setFull(entry, full) {
+  if (!win || !!entry.full === full) return
+  entry.full = full
+  win.setFullScreen(full)
+  layout()
+}
+
+/** Out of full screen from here, where the page doesn't do it: another one came to the front, or it stopped. */
+function leaveFull(entry) {
+  entry.full = false
+  win.setFullScreen(false)
+  if (!entry.view.webContents.isCrashed()) entry.view.webContents.executeJavaScript('document.fullscreenElement && document.exitFullscreen()').catch(() => {})
+}
+
 function layout() {
   if (!win) return
   const bounds = sheetBounds()
   const front = frontView()
   const now = Date.now()
+  // The bar is about the page it was opened on, in the frame that one stands in.
+  const found = finding && views.get(finding.view)
+  if (finding && (finding.view !== front || !found || found.failed || found.full)) endFind()
   for (const [name, entry] of views) {
-    entry.view.setBounds(bounds)
+    if (entry.full && (name !== front || entry.failed)) leaveFull(entry)
+    const [width, height] = win.getContentSize()
+    entry.view.setBounds(entry.full ? { x: 0, y: 0, width, height } : bounds)
+    entry.view.setBorderRadius(entry.full ? 0 : SHEET_RADIUS)
     entry.view.setVisible(name === front && !entry.failed)
     if (name === front) entry.leftAt = null
     else entry.leftAt ??= now
   }
   broadcast()
+}
+
+/** Opens the find bar for the page in front, or goes back to it with what it holds selected. */
+function startFind() {
+  const view = frontView()
+  const entry = view && views.get(view)
+  if (!entry || entry.failed) return
+  finding ??= { view, text: '', request: 0, found: 0, at: 0, asked: 0 }
+  finding.asked += 1
+  broadcast()
+  win.webContents.focus()
+}
+
+/** Looks for `text` on the page: the first match for new words, else the next one, or the one before. */
+function findText(text, back) {
+  const contents = finding && views.get(finding.view)?.view.webContents
+  if (!contents) return false
+  const fresh = text !== finding.text
+  finding.text = text
+  if (text) {
+    finding.request = contents.findInPage(text, { forward: !back, findNext: fresh })
+  } else {
+    contents.stopFindInPage('clearSelection')
+    Object.assign(finding, { request: 0, found: 0, at: 0 })
+    broadcast()
+  }
+  return true
+}
+
+/** Closes the bar; the match it was on stays selected, as in a browser. */
+function endFind() {
+  const contents = finding && views.get(finding.view)?.view.webContents
+  finding = null
+  if (contents && !contents.isDestroyed() && !contents.isCrashed()) contents.stopFindInPage('keepSelection')
 }
 
 function frontView() {
@@ -459,6 +516,7 @@ function snapshot() {
     theme,
     panel,
     question: question && { ...question, label: questionLabel(question) },
+    find: finding && { text: finding.text, found: finding.found, at: finding.at, asked: finding.asked },
     problem: panel ? null : entry?.failed ?? null,
     status,
     keyring: store?.canKeep() ?? false,
@@ -484,8 +542,7 @@ function viewFor(name) {
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, safeDialogs: true, spellcheck: false, ...(name === 'hub' && mailSearch ? HUB_EXTRA : {}) }
   })
   view.setBackgroundColor(theme.sheet)
-  view.setBorderRadius(SHEET_RADIUS)
-  entry = { view, failed: null, leftAt: Date.now() }
+  entry = { view, failed: null, full: false, leftAt: Date.now() }
   views.set(name, entry)
   win.contentView.addChildView(view)
   guard(name, entry)
@@ -532,7 +589,21 @@ function guard(name, entry) {
     contents.insertCSS(pages.PAGE_CSS).catch(() => {})
     if (pages.viewOf(url, origin) === 'hub') contents.insertCSS(pages.HUB_CSS).catch(() => {})
   })
-  contents.on('did-navigate', (_event, url) => followed(name, url))
+  contents.on('did-navigate', (_event, url) => {
+    if (finding?.view === name) {
+      endFind()
+      layout()
+    }
+    followed(name, url)
+  })
+  contents.on('found-in-page', (_event, result) => {
+    // Counts come as the page is read through, and one asked for before the words changed says nothing now.
+    if (finding?.view !== name || result.requestId !== finding.request) return
+    finding.found = result.matches
+    // The place among them comes in answers of its own, without one in the rest.
+    if (result.activeMatchOrdinal || !result.matches) finding.at = result.activeMatchOrdinal
+    broadcast()
+  })
   contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
     if (isMainFrame) followed(name, url)
   })
@@ -547,6 +618,10 @@ function guard(name, entry) {
     entry.failed = { code: 0, description: 'The page stopped.', url: contents.getURL() }
     layout()
   })
+  contents.on('enter-html-full-screen', () => setFull(entry, true))
+  contents.on('leave-html-full-screen', () => setFull(entry, false))
+  // One that hangs while it has the keyboard would keep the desktop's shortcuts with it.
+  contents.on('unresponsive', () => entry.full && contents.forcefullyCrashRenderer())
   contents.on('before-input-event', (event, input) => shortcut(event, input, name))
 }
 
@@ -606,8 +681,10 @@ function shortcut(event, input, from) {
   const ctrl = input.control || input.meta
   const key = input.key.length === 1 ? input.key.toLowerCase() : input.key
   const entry = activeEntry()
+  if (entry?.full) return
   const contents = entry?.view.webContents
   const asked = ctrl && !input.alt && !input.shift ? pages.pageForKey(key, from) : null
+  if (ctrl && !input.alt && !input.shift && key === 'f' && !pages.findsHere(from)) return
   if (asked) {
     if (origin && pages.takesPage(panel)) {
       panel = null
@@ -619,6 +696,8 @@ function shortcut(event, input, from) {
     const history = contents?.navigationHistory
     if (key === 'ArrowLeft' && history?.canGoBack()) history.goBack()
     if (key === 'ArrowRight' && history?.canGoForward()) history.goForward()
+  } else if (ctrl && !input.shift && !input.alt && key === 'f') {
+    startFind()
   } else if (ctrl && !input.shift && !input.alt && key === 'q') {
     app.quit()
   } else if (ctrl && input.shift && key === 'i') {
@@ -970,6 +1049,17 @@ function registerIpc() {
     panel = name
     layout()
     if (!panel) activeEntry()?.view.webContents.focus()
+    return true
+  })
+  handle('xrnhub:find', (words, back) => {
+    const asked = text(words, FIND_MAX)
+    return asked !== null && findText(asked, back === true)
+  })
+  handle('xrnhub:find-close', () => {
+    if (!finding) return false
+    endFind()
+    broadcast()
+    activeEntry()?.view.webContents.focus()
     return true
   })
   handle('xrnhub:sign-out', () => signOut(true))

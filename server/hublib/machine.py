@@ -28,7 +28,9 @@ import subprocess
 from collections import namedtuple
 
 # `program` is what its process runs, by file name, so a copy no supervisor looks after can be found.
-Service = namedtuple("Service", "name runit port health folder restartable program", defaults=(None,))
+# `formerly` is its runit service, folder, program and public path as they were named before a rename.
+Service = namedtuple("Service", "name runit port health folder restartable program formerly", defaults=(None, None))
+Former = namedtuple("Former", "runit folder program path")
 
 # The hub can't restart itself mid-answer, and restarting Tailscale or ssh could cut you off from
 # the phone with no way back but walking over to it.
@@ -47,12 +49,18 @@ SERVICES = (
     Service("xrnmark", "xrnmark-sync", 5244, "/health", "xrnmark-sync", True, "xrnmark-sync.py"),
     Service("xrnmoni", "xrnmoni", 5245, "/health", "xrnmoni", True, "xrnmoni.py"),
     Service("xrndrop", "xrndrop-sync", 5246, "/health", "xrndrop-sync", True, "xrndrop-sync.py"),
-    Service("xrndocs", "xrndocs-sync", 5247, "/health", "xrndocs-sync", True, "xrndocs-sync.py"),
-    Service("xrncards", "xrncards-sync", 5248, "/health", "xrncards-sync", True, "xrncards-sync.py"),
+    # xrndoc and xrnlrn were xrndocs and xrncards until 2026-12-16. Each one's own deploy moves its
+    # folder, runit service and log to the new name, before the hub's deploy or after it; until then
+    # the hub finds them under the old one. Their Former entries go once both deploys have run.
+    Service("xrndoc", "xrndoc-sync", 5247, "/health", "xrndoc-sync", True, "xrndoc-sync.py",
+            Former("xrndocs-sync", "xrndocs-sync", "xrndocs-sync.py", "/xrndocs")),
+    Service("xrnlrn", "xrnlrn-sync", 5248, "/health", "xrnlrn-sync", True, "xrnlrn-sync.py",
+            Former("xrncards-sync", "xrncards-sync", "xrncards-sync.py", "/xrncards")),
     Service("tailscale", "tailscaled", None, None, None, False, "tailscaled"),
     Service("ssh", "sshd", None, None, None, False, "sshd"),
 )
 BY_NAME = {s.name: s for s in SERVICES}
+FORMER_FOLDERS = {s.folder: s.formerly.folder for s in SERVICES if s.formerly}
 COMMAND_TIMEOUT_S = 8
 RESTART_TIMEOUT_S = 15
 SOCKET_TIMEOUT_S = 2
@@ -113,6 +121,26 @@ def answers(port, path, timeout):
         return False
     finally:
         conn.close()
+
+
+def settled(path, old):
+    """[path], or [old] while only that one is there. A renamed service moves its folders in its
+    own deploy, which can land before the hub's or after it."""
+    if old is not None and not os.path.exists(path) and os.path.exists(old):
+        return old
+    return path
+
+
+def home_folder(home, folder):
+    """Where a service's folder is under [home]: ~/<folder>, or its old name until it moves."""
+    old = FORMER_FOLDERS.get(folder)
+    return settled(os.path.join(home, folder), os.path.join(home, old) if old else None)
+
+
+def moved(home, service):
+    """Whether [service] goes by its own name on this phone: it was never renamed, or its deploy has
+    moved its folder. Until then Funnel publishes it at its old path, not yet at its new one."""
+    return not service.formerly or home_folder(home, service.folder) == os.path.join(home, service.folder)
 
 
 def read_text(path):
@@ -241,11 +269,17 @@ class Machine:
 
     # ---- services --------------------------------------------------------------------------------
 
+    def runit_path(self, service, *where):
+        """A runit folder of [service] under $PREFIX/<where>, by its old name until it moves."""
+        top = os.path.join(self.prefix, *where)
+        old = os.path.join(top, service.formerly.runit) if service.formerly else None
+        return settled(os.path.join(top, service.runit), old)
+
     def service_dir(self, service):
-        return os.path.join(self.prefix, "var", "service", service.runit)
+        return self.runit_path(service, "var", "service")
 
     def log_dir(self, service):
-        return os.path.join(self.prefix, "var", "log", "sv", service.runit)
+        return self.runit_path(service, "var", "log", "sv")
 
     def service(self, service):
         """runit's view: `state` is "run", "down" or "missing"."""
